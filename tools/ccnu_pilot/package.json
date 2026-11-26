@@ -1,0 +1,8 @@
+{
+  "name": "ccnu-pilot-browser",
+  "private": true,
+  "dependencies": {
+    "playwright": "^1.56.0",
+    "word-extractor": "^1.0.4"
+  }
+}

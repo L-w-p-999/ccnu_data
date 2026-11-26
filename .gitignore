@@ -1,0 +1,34 @@
+# Environment secrets & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Datasets, SQLite databases, caches, releases & tabular data exports
+data/
+outputs/
+reports/*.csv
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.jsonl.gz
+*.ndjson
+*.xlsx
+
+# Python caches & local virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node dependencies
+node_modules/
+
+# IDE & OS metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

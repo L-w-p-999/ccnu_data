@@ -249,6 +249,11 @@ def run(
         db_context = {}
         context_sha = ""
 
+    wechat = snapshots.read_wechat(snapshot_path)
+    for item in wechat.get("articles", []):
+        images = [b["url"] for b in item.get("blocks", []) if b["kind"] == "image"]
+        db_context.setdefault(item["url"], {}).update({"wx_metadata": item, "wx_image_signature": images})
+
     code_sha = {
         Path(mod).name: snapshots.sha256_file(Path(mod))
         for mod in (__file__, quality.__file__, snapshots.__file__)
@@ -263,6 +268,8 @@ def run(
         "cleaned_body_applied": clean_text,
         "code_sha256": code_sha,
     }
+    if manifest.get("wechat_sha256"):
+        identity["wechat_sha256"] = manifest["wechat_sha256"]
     if expected:
         for field, val in identity.items():
             if expected.get(field) != val:
@@ -295,12 +302,19 @@ def run(
             exclude_individual=exclude_individual,
             clean_text=clean_text,
         )
+        if wechat:
+            wechat_path = folder / "kept_snapshot" / "wechat.json"
+            snapshots.write_json(wechat_path, wechat)
+            kept_manifest["wechat_sha256"] = snapshots.sha256_file(wechat_path)
+            snapshots.write_json(folder / "kept_snapshot" / "snapshot.json", kept_manifest)
 
         output_hashes = {
             name: snapshots.sha256_file(folder / name)
             for name in ("decisions.jsonl", "triage.csv", "filtered_out.csv", "quality_report.md")
         }
         output_hashes["kept_snapshot/documents.jsonl.gz"] = kept_manifest["documents_sha256"]
+        if wechat:
+            output_hashes["kept_snapshot/wechat.json"] = kept_manifest["wechat_sha256"]
         if expected and output_hashes != expected.get("output_sha256"):
             raise ValueError("回放后的筛选产物或保留快照摘要发生变化")
 

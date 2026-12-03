@@ -45,6 +45,8 @@ def build_catalogs(
         if doc.get("series_id"):
             series_ids.add(doc["series_id"])
 
+        if doc.get("source_kind") == "wechat":
+            continue  # 微信来源在独立账号目录中统计，不冒充一个共享域名的官网来源。
         h = doc["host"]
         entry = by_host.get(h)
         if entry is None:

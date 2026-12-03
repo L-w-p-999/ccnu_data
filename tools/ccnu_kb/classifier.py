@@ -287,7 +287,7 @@ def assign_version_series(docs: list[dict]) -> None:
         norm = _SERIES_NON_WORD.sub("", norm).casefold()
         if len(norm) < 8:
             continue
-        groups[(doc["host"], norm)].append(doc)
+        groups[(doc.get("source_id") or doc["host"], norm)].append(doc)
 
     for (host, norm), members in groups.items():
         if len(members) <= 1 or len(members) > 25:

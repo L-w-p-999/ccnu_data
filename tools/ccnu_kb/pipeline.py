@@ -44,6 +44,8 @@ class PipelineConfig:
     crawl_attachments_only: bool = True
     wait_for_crawl: bool = False
     crawl_poll_seconds: int = 20
+    run_wechat: bool = False
+    wechat_config_path: Path = Path("configs/wechat.json")
     enable_attachment_rescue: bool = False
     ocr_model: str = "qwen-vl-ocr"
     ocr_file_workers: int = 4
@@ -84,14 +86,14 @@ class PipelineConfig:
         cfg = cls()
         for k in (
             "db_path", "registry_path", "releases_root", "latest_pointer",
-            "shared_cache_path", "rescued_cache_path", "reports_mirror_dir",
+            "shared_cache_path", "rescued_cache_path", "reports_mirror_dir", "wechat_config_path",
         ):
             if k in raw:
                 setattr(cfg, k, _resolve(raw[k]))
         if "seed_caches" in raw:
             cfg.seed_caches = [p for p in (_resolve(x) for x in raw["seed_caches"]) if p is not None]
         for k in (
-            "as_of", "seed", "run_crawl", "crawl_attachments_only", "wait_for_crawl", "crawl_poll_seconds",
+            "as_of", "seed", "run_crawl", "crawl_attachments_only", "wait_for_crawl", "crawl_poll_seconds", "run_wechat",
             "enable_attachment_rescue", "ocr_model", "ocr_file_workers", "ocr_page_workers", "ocr_max_pdf_pages",
             "m2_backend", "m2_model", "m2_pool", "dashscope_api_key", "m2_api_key_env", "m2_base_url", "m2_max_body_chars",
             "m2_max_tokens", "m2_batch_threshold", "m2_batch_max_lines", "m2_batch_poll_seconds",
@@ -478,6 +480,8 @@ def run_pipeline(
             "dashscope_key_configured": bool(ds_key),
             "dashscope_key_source": ds_source,
             "active_crawler_pids": find_active_crawler_pids(),
+            "run_wechat": cfg.run_wechat,
+            "wechat_config_path": str(cfg.wechat_config_path),
         }
 
     release_dir.mkdir(parents=True, exist_ok=True)
@@ -496,6 +500,13 @@ def run_pipeline(
         print(f"[Pipeline:Crawl] 启动采集：{' '.join(crawl_cmd)}", flush=True)
         subprocess.run(crawl_cmd, check=True, cwd=str(repo_root))
         stages["crawl"] = {"done": True, "completed_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        _save_state(state_path, state)
+
+    if cfg.run_wechat and not stages.get("wechat", {}).get("done"):
+        from ccnu_wechat_pilot import run_collection
+        result = run_collection(cfg.wechat_config_path, db_override=cfg.db_path)
+        stages["wechat"] = {"done": True, "stats": result,
+                            "completed_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         _save_state(state_path, state)
 
     # Stage 0a: 冻结网页快照

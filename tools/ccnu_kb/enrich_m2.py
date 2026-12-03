@@ -899,7 +899,7 @@ def export_enriched_corpus(
     cat_dir = out_dir / "kb_catalog"
     cat_dir.mkdir(parents=True, exist_ok=True)
     m1_cat_dir = m1_dir / "kb_catalog"
-    for static_name in ("sources_catalog.json", "coverage_gaps.json"):
+    for static_name in ("sources_catalog.json", "coverage_gaps.json", "wechat_accounts_catalog.json"):
         src_file = m1_cat_dir / static_name
         if src_file.exists():
             (cat_dir / static_name).write_bytes(src_file.read_bytes())
@@ -942,6 +942,8 @@ def export_enriched_corpus(
                 sfiles = list(tool_spec.get("source_files", []))
                 if "kb_catalog/topics_catalog.json" not in sfiles:
                     sfiles.append("kb_catalog/topics_catalog.json")
+                if (cat_dir / "wechat_accounts_catalog.json").exists() and "kb_catalog/wechat_accounts_catalog.json" not in sfiles:
+                    sfiles.append("kb_catalog/wechat_accounts_catalog.json")
                 tool_spec["source_files"] = sfiles
         (cat_dir / "kb_manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"

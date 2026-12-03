@@ -40,6 +40,9 @@ def write_checksums(delivery_dir: Path) -> dict[str, tuple[int, str]]:
     eval_bench = delivery_dir / "eval" / "golden_benchmark.jsonl"
     if eval_bench.exists():
         targets.append(eval_bench)
+    wx_catalog = delivery_dir / "kb_catalog/wechat_accounts_catalog.json"
+    if wx_catalog.exists():
+        targets.append(wx_catalog)
 
     hashes: dict[str, tuple[int, str]] = {}
     lines: list[str] = []
@@ -100,10 +103,21 @@ def verify_delivery(
     sources_cat = json.loads((delivery_dir / "kb_catalog/sources_catalog.json").read_text(encoding="utf-8"))
     gaps_cat = json.loads((delivery_dir / "kb_catalog/coverage_gaps.json").read_text(encoding="utf-8"))
     topics_cat = json.loads((delivery_dir / "kb_catalog/topics_catalog.json").read_text(encoding="utf-8"))
+    wx_path = delivery_dir / "kb_catalog/wechat_accounts_catalog.json"
+    wx_accounts = {}
+    if manifest.get("wechat_accounts_catalog") and not wx_path.exists():
+        errors.append("缺少微信公众号账号目录")
+    if wx_path.exists():
+        for account in json.loads(wx_path.read_text(encoding="utf-8")).get("accounts", []):
+            aid = account.get("wechat_account_id")
+            if aid in wx_accounts:
+                errors.append(f"公众号目录 ID 重复：{aid}")
+            wx_accounts[aid] = account
 
     # 3. 逐行校验 documents.jsonl.gz
     doc_ids: set[str] = set()
     doc_visibility: dict[str, str] = {}
+    doc_sources: dict[str, str] = {}
     pool_counts: Counter = Counter()
     summary_sources: Counter = Counter()
     enriched_docs = 0
@@ -124,6 +138,17 @@ def verify_delivery(
             if vis not in VALID_VISIBILITIES:
                 errors.append(f"文档 {did} 存在非法 visibility：{vis}")
             doc_visibility[did] = vis
+            doc_sources[did] = doc.get("source_id", doc.get("host", ""))
+            if doc.get("source_kind") == "wechat":
+                aid = doc.get("wechat_account_id")
+                account = wx_accounts.get(aid, {})
+                from ccnu_wechat.source_policy import eligible
+                if (not account or doc.get("source_id") != aid or not eligible(account)
+                        or not account.get("enabled") or not account.get("evidence_url")
+                        or sorted(doc.get("organization_ids", [])) != sorted(account.get("organization_ids", []))):
+                    errors.append(f"微信文档 {did} 账号来源或审核信息不一致")
+                if doc.get("content_status") not in {"readable", "partial"}:
+                    errors.append(f"微信文档 {did} 内容不可用于检索")
             pool = doc.get("knowledge_pool", "")
             if pool not in VALID_POOLS:
                 errors.append(f"文档 {did} 存在非法 knowledge_pool：{pool}")
@@ -146,8 +171,11 @@ def verify_delivery(
         errors.append(f"存在 {empty_body} 篇空正文文档")
 
     coverage_pct = round(100.0 * enriched_docs / len(doc_ids), 3) if doc_ids else 0.0
+    datax_required = False
+    if wx_path.exists():
+        datax_required = bool(json.loads(wx_path.read_text(encoding="utf-8")).get("datax_publication"))
     if min_m2_coverage_pct > 0 and coverage_pct < min_m2_coverage_pct:
-        warnings.append(f"M2 精加工覆盖率 {coverage_pct}% 低于目标阈值 {min_m2_coverage_pct}%")
+        (errors if datax_required else warnings).append(f"M2 精加工覆盖率 {coverage_pct}% 低于目标阈值 {min_m2_coverage_pct}%")
 
     # 4. 逐行校验 chunks.jsonl.gz
     chunk_count = 0
@@ -167,6 +195,8 @@ def verify_delivery(
                 orphan_chunks += 1
             elif ch.get("visibility") != doc_visibility.get(did):
                 vis_mismatch += 1
+            if ch.get("source_kind") == "wechat" and ch.get("source_id") != doc_sources.get(did):
+                errors.append(f"微信切块 {ch.get('chunk_id')} 与父文档来源不一致")
             tlen = len(ch.get("text") or "")
             if tlen > max_text_len:
                 max_text_len = tlen
@@ -581,6 +611,7 @@ def render_handoff_contract(manifest: dict, verify_report: dict, bench_summary: 
 | `kb_catalog/sources_catalog.json` | 全校各站点权威分级（T1/T2/T3）、职能分类与样例 → Agent `get_kb_map` |
 | `kb_catalog/coverage_gaps.json` | 验证码/403/收录偏少盲区清单 → Agent 诚实兜底与公网补查触发依据 |
 | `kb_catalog/topics_catalog.json` | 全校 Top 120 高频主题词与目标受众分布 → Agent 检索规划与查询改写 |
+| `kb_catalog/wechat_accounts_catalog.json`（启用微信来源时） | 按账号的来源、已知链接收录状态、日期范围和内容缺口 |
 | `eval/golden_benchmark.jsonl` | **{bench_summary.get('total_cases', 0)} 题**自动化黄金评测基准集（6 大核心场景）→ 召回层 Recall@5 共同验收尺子 |
 
 ---
@@ -600,7 +631,8 @@ def render_handoff_contract(manifest: dict, verify_report: dict, bench_summary: 
   - `published_date`：`YYYY-MM-DD`（近时效加权）
 
 ### 2. 文档主表与关系图谱（消费 `documents.jsonl.gz`）
-- 主键：`doc_id`（网页 `DOC-...` / 附件 `ATT-...`），增量同步指纹：`content_hash`。
+- 主键：`doc_id`（网页 `DOC-...` / 附件 `ATT-...` / 微信 `WX-...`），增量同步指纹：`content_hash`。
+- 来源：`source_kind`、`source_id`、`wechat_account_id`、`organization_ids`、`content_status`；微信必须按账号区分，不按共享域名推断权威。`partial` 表示正文图片可能尚未完整识别。
 - 附件双向跳转：主通知通过 `attachments[]` 下钻子附件；附件通过 `parent_doc_id` / `parent_title` 回溯父通知。
 - 版本链跳转：通过 `series_id` 与 `latest_in_series_doc_id` 直接定位最新生效版本。
 - 跨池复核参考：`pool_review_suggestion`（模型标记的疑似跨池页，按需供重排或运营复核）。
@@ -609,7 +641,7 @@ def render_handoff_contract(manifest: dict, verify_report: dict, bench_summary: 
 
 ## 三、推荐 Agent 四工具契约
 
-1. **`get_kb_map()`**：读取 `kb_catalog/` 4 个 JSON，让 Agent 首轮即可感知全校部门、主题分布与盲区边界。
+1. **`get_kb_map()`**：读取 `kb_catalog/` 的基础目录；启用微信来源时同时读取账号目录，让 Agent 感知部门、公众号、主题分布与盲区边界。
 2. **`search_kb(query, pool="core", audience=None, doc_type=None, visibility=["public"], top_k=8)`**：默认查 `core` 池并强制应用 `visibility` 过滤；查讲座/导师切 `academic`，查历史新闻扩 `news_archive`。
 3. **`read_doc(doc_id)`**：按 `doc_id` 读取 `documents.jsonl.gz` 完整清洗正文、`title_raw`（引用原名）、`url` 与 `key_facts`。
 4. **`get_doc_relations(doc_id)`**：返回关联子附件 `attachments[]`、父通知 `parent_doc_id`、同系列最新版本 `latest_in_series_doc_id` 与校内出链 `outbound_doc_ids[]`。

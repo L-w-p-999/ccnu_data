@@ -12,6 +12,8 @@
   "as_of": "",
   "seed": 20261126,
   "run_crawl": false,
+  "run_wechat": false,
+  "wechat_config_path": "configs/wechat.json",
   "crawl_attachments_only": true,
   "wait_for_crawl": false,
   "crawl_poll_seconds": 20,

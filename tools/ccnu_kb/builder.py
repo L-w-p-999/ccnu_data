@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from ccnu_kb import attachment_rescue, catalog, chunker, classifier, cleaner
 from ccnu_selection import quality as q
 from ccnu_topics import snapshot as snapshots
+from ccnu_wechat import kb as wechat_kb
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -236,6 +237,17 @@ def build_m1_dataset(
     """构建完整 M1 文档集合、目录与统计信息。"""
     decisions_by_url, quality_run = _load_quality_decisions(quality_dir)
     _, kept_rows = snapshots.read_snapshot(quality_dir / "kept_snapshot")
+    wechat_payload = snapshots.read_wechat(quality_dir / "kept_snapshot")
+    wechat_meta = wechat_kb.metadata_by_url(wechat_payload)
+    alternate_sources = defaultdict(list)
+    for original_url, decision in decisions_by_url.items():
+        if decision.get("canonical_url"):
+            wx = wechat_meta.get(original_url, {})
+            alternate_sources[decision["canonical_url"]].append({
+                "url": original_url, "source": decision.get("source", ""),
+                "source_kind": wx.get("source_kind", "website"),
+                "source_id": wx.get("source_id", urlsplit(original_url).hostname or ""),
+            })
     registry_map = classifier.load_registry_host_map(registry_path)
     if sqlite_extract_path is not None and sqlite_extract_path.exists():
         sqlite_data = _read_json_gz(sqlite_extract_path)
@@ -281,6 +293,11 @@ def build_m1_dataset(
                 repair_stats["bad_dates_repaired_total"] += 1
 
         host_meta = classifier.resolve_host_info(host, row["source"], registry_map)
+        wx = wechat_meta.get(url)
+        if wx:
+            host_meta = {**host_meta, "org_group": wx["org_group"], "authority_tier": wx["authority_tier"]}
+            # 微信日期仅来自文章本身；不从正文提及的事件日期猜测发布时间。
+            pub_date = wx.get("published", "")
         doc_type, temporal_type = classifier.classify_webpage_type(
             url, title_clean, body_clean, q_decision, host_meta["org_group"]
         )
@@ -320,6 +337,8 @@ def build_m1_dataset(
             "merged_part_urls": [],
             "outbound_doc_ids": [],
         })
+        wechat_kb.apply_source(web_records[-1], wx)
+        web_records[-1]["alternate_sources"] = alternate_sources.get(url, [])
 
     # 2. 合并分页拆篇网页（*_1.htm / *_2.htm -> 主页）
     web_records, absorbed_map = cleaner.merge_paginated_records(web_records)
@@ -419,7 +438,15 @@ def build_m1_dataset(
             "outbound_doc_ids": [],
         })
 
+    for att in att_records:
+        parent_meta = wechat_meta.get(att.get("parent_url", ""))
+        wechat_kb.apply_source(att)
+        if parent_meta:
+            for key in ("source_kind", "source_id", "organization_ids", "authority_tier", "org_group"):
+                att[key] = parent_meta[key]
+            att["wechat_account_id"] = parent_meta["account_id"]
     all_docs = web_records + att_records
+    sqlite_data["wechat"] = wechat_payload
 
     # 4. 跨年版本链、四池划分、跨页引用图谱、规则基线简介与内容指纹
     classifier.assign_version_series(all_docs)
@@ -603,6 +630,14 @@ def run_build(
     snapshots.write_json(manifest_path, kb_manifest)
     snapshots.write_json(sources_path, sources_catalog)
     snapshots.write_json(gaps_path, coverage_gaps)
+    wechat_payload = sqlite_data.get("wechat", {})
+    if wechat_payload:
+        account_catalog = wechat_kb.build_account_catalog(wechat_payload, all_docs)
+        snapshots.write_json(catalog_dir / "wechat_accounts_catalog.json", account_catalog)
+        kb_manifest["wechat_accounts_catalog"] = "kb_catalog/wechat_accounts_catalog.json"
+        coverage_gaps["wechat"] = {"discovery_complete": False, "counts": account_catalog["counts"], "pauses": account_catalog["pauses"]}
+        snapshots.write_json(manifest_path, kb_manifest)
+        snapshots.write_json(gaps_path, coverage_gaps)
     report_path.write_text(render_m1_report(kb_manifest, sources_catalog, coverage_gaps), encoding="utf-8")
 
     kb_root = Path(__file__).resolve().parent
@@ -624,6 +659,8 @@ def run_build(
         "kb_catalog/coverage_gaps.json": snapshots.sha256_file(gaps_path),
         "m1_report.md": snapshots.sha256_file(report_path),
     }
+    if wechat_payload:
+        output_sha["kb_catalog/wechat_accounts_catalog.json"] = snapshots.sha256_file(catalog_dir / "wechat_accounts_catalog.json")
 
     run_manifest = {
         "schema_version": 1,

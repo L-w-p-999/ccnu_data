@@ -53,8 +53,14 @@ def freeze(database, target):
                     line = json.dumps(dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                     packed.write(line.encode("utf-8") + b"\n")
                     count += 1
+            from ccnu_wechat.repository import snapshot_payload
+            wechat = snapshot_payload(db)
+            if wechat:
+                write_json(stage / "wechat.json", wechat)
         manifest = {"schema_version": 1, "created_at_utc": timestamp, "document_count": count,
                     "documents_sha256": sha256_file(text_path)}
+        if wechat:
+            manifest["wechat_sha256"] = sha256_file(stage / "wechat.json")
         write_json(stage / "snapshot.json", manifest)
     return manifest
 
@@ -64,6 +70,9 @@ def read_snapshot(folder):
     data = folder / "documents.jsonl.gz"
     if manifest.get("schema_version") != 1 or sha256_file(data) != manifest.get("documents_sha256"):
         raise ValueError("快照版本或正文摘要校验失败")
+    if manifest.get("wechat_sha256"):
+        if not (folder / "wechat.json").exists() or sha256_file(folder / "wechat.json") != manifest["wechat_sha256"]:
+            raise ValueError("微信辅助快照摘要校验失败")
     with gzip.open(data, "rt", encoding="utf-8") as file:
         rows = [json.loads(line) for line in file]
     if len(rows) != manifest.get("document_count"):
@@ -72,3 +81,13 @@ def read_snapshot(folder):
     if any(left >= right for left, right in zip(urls, urls[1:])):
         raise ValueError("快照中的网页顺序或唯一性校验失败")
     return manifest, rows
+
+
+def read_wechat(folder):
+    manifest = json.loads((folder / "snapshot.json").read_text(encoding="utf-8"))
+    if not manifest.get("wechat_sha256"):
+        return {}
+    path = folder / "wechat.json"
+    if not path.exists() or sha256_file(path) != manifest["wechat_sha256"]:
+        raise ValueError("微信辅助快照摘要校验失败")
+    return json.loads(path.read_text(encoding="utf-8"))

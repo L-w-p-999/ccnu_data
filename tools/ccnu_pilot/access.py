@@ -132,7 +132,7 @@ class StopHost(Exception):
 class Access:
     """单进程内串行执行，每次都经过 robots、间隔和请求次数检查。"""
 
-    def __init__(self, store, send=None, *, interval=2.0, per_host=16, total=None, max_bytes=MAX_BYTES):
+    def __init__(self, store, send=None, *, interval=2.0, per_host=16, total=None, max_bytes=MAX_BYTES, response_classifier=None):
         self.store = store
         self.send = send or partial(send_http, max_bytes=max_bytes)
         self.max_bytes = max_bytes
@@ -141,6 +141,7 @@ class Access:
         self.total = total
         self.counts = Counter()
         self.robots: dict[str, Robots] = {}
+        self.response_classifier = response_classifier or classify
 
     def _request(self, url: str, host: str, delay=0.0) -> Response:
         if self.counts[host] >= self.per_host or (
@@ -157,7 +158,7 @@ class Access:
         stamp = self.store.record_request(host, url)
         self.counts[host] += 1
         result = self.send(url)
-        reason = classify(result, max_bytes=self.max_bytes)
+        reason = self.response_classifier(result, max_bytes=self.max_bytes)
         pause = (host, url, reason, result.retry_after) if reason in PAUSE_REASONS else None
         self.store.record_response(stamp, result.code, reason, pause)
         if reason in PAUSE_REASONS:

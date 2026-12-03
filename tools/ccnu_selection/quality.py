@@ -765,7 +765,7 @@ def assess_quality(
             "target_urls": target_urls,
             "_cleaned_key": stats["cleaned_key"],
             "_title_key": stats["ct_base"],
-            "_att_sig": "|".join(sorted(att_names)),
+            "_att_sig": "|".join(sorted(att_names)) + "|".join(ctx.get("wx_image_signature", [])),
         })
 
     # 7. 对通过初筛的保留页做“去壳后精确正文去重”（区分差异化附件与超短文）

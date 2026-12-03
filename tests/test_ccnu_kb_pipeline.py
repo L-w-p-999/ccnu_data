@@ -16,6 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from ccnu_kb import enrich_m2, eval_m3, pipeline
 
 
+class PipelineCliTests(unittest.TestCase):
+    def test_help_is_valid_and_displays_percentage_threshold(self):
+        import subprocess
+        cli = Path(__file__).resolve().parents[1] / "tools/ccnu_kb_pipeline.py"
+        result = subprocess.run([sys.executable, str(cli), "verify", "--help"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("覆盖率告警阈值（%）", result.stdout)
+
+
 def _create_mini_sqlite(db_path: Path) -> None:
     conn = sqlite3.connect(db_path)
     conn.executescript(

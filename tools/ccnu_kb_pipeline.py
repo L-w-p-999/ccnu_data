@@ -40,7 +40,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # 2. verify: 对任意交付目录执行 M3 严格验收
     p_ver = sub.add_parser("verify", help="校验交付包的 SHA-256、文档/切块计数、长度边界、权限字段与 M2 覆盖率")
     p_ver.add_argument("--delivery", type=Path, required=True, help="交付包目录（如 data/ccnu_kb/releases/<id>/05_delivery）")
-    p_ver.add_argument("--min-coverage", type=float, default=95.0, help="M2 覆盖率告警阈值（%）")
+    p_ver.add_argument("--min-coverage", type=float, default=95.0, help="M2 覆盖率告警阈值（%%）")
 
     # 3. eval-score: 对队友召回结果跑 M3 黄金基准集离线打分
     p_eval = sub.add_parser("eval-score", help="基于 golden_benchmark.jsonl 对存储/检索层 Top-K 召回结果打分")

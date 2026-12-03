@@ -93,6 +93,10 @@ py -3 -X utf8 tools\ccnu_kb_pipeline.py eval-score --benchmark <delivery>\eval\g
 
 ## 四、代码结构与回归测试
 
+新增 `tools/ccnu_wechat_datax.py`：从公众号名称经 DataX 精确匹配、全分页 URL 映射、常驻 Playwright 正文入库，接入现有模型与严格校验后发布。配置见 `configs/wechat_datax.json`，使用前先执行 `python3.14 tools/ccnu_wechat_datax.py run --dry-run`。
+
+微信公众号支持公开链接发现、批量补链、图文归档与手动 OCR，并接入同一知识库流水线。配置中的 `run_wechat` 默认关闭；使用前需核验账号并填写覆盖层。操作命令、来源字段及覆盖边界见 [微信公众号采集使用说明](docs/微信公众号采集使用说明.md)。
+
 - `tools/ccnu_kb_pipeline.py`：全流程统一 CLI 入口
 - `tools/ccnu_kb/{pipeline,attachment_rescue,builder,cleaner,classifier,chunker,catalog,enrich_m2,bailian_batch,eval_m3}.py`：核心数据层模块（含按 `sha256` 持久化的附件 OCR/解压补救层）
 - `tools/ccnu_web_pilot.py`、`tools/ccnu_pilot/`：官网网页与附件采集模块

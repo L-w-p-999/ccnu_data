@@ -1,0 +1,446 @@
+"""常驻专用Chrome逐篇消费正文队列；响应流与SQLite逐条提交。"""
+from __future__ import annotations
+
+import json
+import hashlib
+import os
+from pathlib import Path
+import queue
+import subprocess
+import tempfile
+import threading
+import time
+
+from .browser import collect_url
+from .parser import HOST, normalize_url, parse_article
+
+MAX_MESSAGE = 64 * 1024 * 1024
+
+
+class BrowserSession:
+    """一个Node工作进程拥有一个Chrome context，不读取个人浏览器配置。"""
+
+    def __init__(self, profile, headless=False, verify_wait_seconds=0, viewport=None,
+                 blink_automation_off=False, proxy=None):
+        if not 0 <= verify_wait_seconds <= 300:
+            raise ValueError('verify_wait_seconds必须为0—300秒')
+        if viewport is not None:
+            viewport = list(viewport)
+            if len(viewport) != 2 or not all(isinstance(v, int) and 320 <= v <= 4096 for v in viewport):
+                raise ValueError('viewport必须为[宽,高]且各在320—4096之间')
+        if proxy is not None:
+            if not isinstance(proxy, dict) or not isinstance(proxy.get('server'), str) or not proxy['server']:
+                raise ValueError('proxy必须为含server的字典，如{"server":"http://127.0.0.1:7890"}')
+            proxy = {'server': proxy['server'],
+                     **({'username': str(proxy['username'])} if proxy.get('username') else {}),
+                     **({'password': str(proxy['password'])} if proxy.get('password') else {})}
+        self.options = {'profile': str(Path(profile).resolve()), 'headless': bool(headless),
+                        'verify_wait_seconds': verify_wait_seconds,
+                        'channel': os.environ.get('CCNU_BROWSER_CHANNEL', 'chrome')}
+        if viewport is not None:
+            self.options['viewport'] = viewport
+        if blink_automation_off:
+            # 对照试验选项：移除 navigator.webdriver 自动化标记，仅按用户明确要求启用。
+            self.options['blink_automation_off'] = True
+        if proxy is not None:
+            # Playwright 默认不跟随系统代理，需要显式传入出口。
+            self.options['proxy'] = proxy
+        self.timeout = 100 + verify_wait_seconds
+        self.process = None
+        self.stderr_file = None
+        self.responses = queue.Queue(maxsize=1)
+        self.stop_reader = threading.Event()
+        self.reader = None
+
+    def __enter__(self):
+        env = os.environ.copy()
+        modules = Path(__file__).resolve().parents[1]/'ccnu_pilot/node_modules'
+        env['NODE_PATH'] = str(modules)+(os.pathsep+env['NODE_PATH'] if env.get('NODE_PATH') else '')
+        self.stderr_file = tempfile.TemporaryFile()
+        try:
+            self.process = subprocess.Popen(['node', str(Path(__file__).with_name('browser_worker.cjs'))],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr_file, env=env)
+            self.reader = threading.Thread(target=self._read_responses, args=(self.process.stdout,), daemon=True)
+            self.reader.start()
+            ready = self._exchange({'action': 'init', **self.options}, timeout=45)
+            if ready.get('status') != 'ready':
+                raise RuntimeError(ready.get('detail') or 'Chrome工作进程未启动')
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def _read_responses(self, stream):
+        """管道使用线程读，兼容Windows；每次最多保留一个有界响应。"""
+        while not self.stop_reader.is_set():
+            try:
+                raw = stream.readline(MAX_MESSAGE+1)
+                if not raw:
+                    result = RuntimeError('Chrome工作进程在返回正文前退出')
+                elif len(raw) > MAX_MESSAGE:
+                    result = RuntimeError('Chrome工作进程响应超过64MiB')
+                else:
+                    result = raw
+            except (OSError, ValueError):
+                result = RuntimeError('Chrome工作进程通信失败')
+            while not self.stop_reader.is_set():
+                try:
+                    self.responses.put(result, timeout=0.2)
+                    break
+                except queue.Full:
+                    continue
+            if isinstance(result, Exception):
+                return
+
+    def _exchange(self, request, *, timeout=None):
+        if self.process is None or self.process.poll() is not None:
+            raise RuntimeError('Chrome工作进程已退出')
+        try:
+            self.process.stdin.write((json.dumps(request, ensure_ascii=False)+'\n').encode())
+            self.process.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise RuntimeError('Chrome工作进程通信失败') from exc
+        try:
+            raw = self.responses.get(timeout=timeout if timeout is not None else self.timeout)
+        except queue.Empty:
+            self.close()
+            raise TimeoutError('Chrome工作进程响应超时') from None
+        if isinstance(raw, Exception):
+            self.close()
+            raise raw
+        try:
+            result = json.loads(raw)
+        except (ValueError, UnicodeError) as exc:
+            raise RuntimeError('Chrome工作进程返回无效JSON') from exc
+        if not isinstance(result, dict) or not isinstance(result.get('status'), str):
+            raise RuntimeError('Chrome工作进程返回无效状态')
+        return result
+
+    def fetch(self, url):
+        return self._exchange({'action': 'fetch', 'url': normalize_url(url)})
+
+    def close(self):
+        self.stop_reader.set()
+        process, self.process = self.process, None
+        if process is not None:
+            try:
+                if process.poll() is None:
+                    try:
+                        process.stdin.write(b'{"action":"close"}\n')
+                        process.stdin.flush()
+                        process.stdin.close()
+                        process.wait(timeout=5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        process.terminate()
+                        try:
+                            process.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=3)
+            finally:
+                for pipe in (process.stdin, process.stdout):
+                    if pipe is not None and not pipe.closed:
+                        pipe.close()
+        if self.reader is not None:
+            self.reader.join(timeout=1)
+            self.reader = None
+        if self.stderr_file is not None:
+            self.stderr_file.close()
+            self.stderr_file = None
+
+    def __exit__(self, *args):
+        self.close()
+
+
+def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
+                verify_wait_seconds=0, account_ids=None, resume=False, retry_failed=False,
+                session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False):
+    """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
+
+    多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
+    其余分片在下一篇请求前自动停下，避免继续触发平台限制。
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError('limit必须为正整数')
+    if not 0 <= verify_wait_seconds <= 300:
+        raise ValueError('verify_wait_seconds必须为0—300秒')
+    output = Path(output)
+    scope, where = _scope(account_ids, shard)
+    params = scope or []
+    with repo.db:
+        if resume:
+            repo.db.execute('DELETE FROM host_pauses WHERE host=?', (HOST,))
+            repo.db.execute("UPDATE wx_jobs SET status='pending',detail='' WHERE status IN ('needs_verification','restricted','rate_limited','needs_login')"+where,params)
+        if retry_failed:
+            repo.db.execute("UPDATE wx_jobs SET status='pending',detail='',attempts=0 WHERE status IN ('failed','timeout','unavailable','browser_error','identity_mismatch')"+where,params)
+    pending_sql = "SELECT * FROM wx_jobs WHERE status='pending'"+where+' ORDER BY rowid'
+    def pending():
+        return repo.store.rows(pending_sql, params)
+    def unresolved():
+        return repo.db.execute("SELECT COUNT(*) FROM wx_jobs WHERE status NOT IN ('done','media_only','deleted','skipped')"+where, params).fetchone()[0]
+    stats = {'status': 'ok', 'attempted': 0, 'succeeded': 0, 'terminal': 0, 'failed': 0,
+             'remaining': len(pending()), 'unresolved': unresolved(), 'results': []}
+    if repo.store.is_paused(HOST):
+        return {**stats, 'status': 'paused'}
+    jobs = pending()[:limit]
+    if not jobs:
+        if stats['unresolved']:
+            stats['status'] = 'incomplete'
+        return stats
+    profile = Path(profile or output.parent/'wechat_browser_profile')
+    with repo.db:
+        repo.db.execute('''CREATE TABLE IF NOT EXISTS wx_browser_unreadable(
+            url TEXT PRIMARY KEY, status TEXT NOT NULL, http_status INTEGER,
+            html BLOB NOT NULL, sha256 TEXT NOT NULL, captured REAL NOT NULL)''')
+    def save_unreadable(original, url):
+        archive = output/'unreadable'
+        archive.mkdir(parents=True, exist_ok=True)
+        stem = hashlib.sha256(url.encode()).hexdigest()[:20]
+        raw = original.get('html', '').encode('utf-8')
+        (archive/(stem+'.html')).write_bytes(raw)
+        meta = {k: v for k, v in original.items() if k not in {'html', 'images'}}
+        meta['requested_url'] = url
+        (archive/(stem+'.json')).write_text(json.dumps(meta, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
+        with repo.db:
+            repo.db.execute('INSERT OR REPLACE INTO wx_browser_unreadable VALUES(?,?,?,?,?,?)',
+                (url, original['status'], original.get('http_status'), raw, hashlib.sha256(raw).hexdigest(), time.time()))
+        return raw
+    with session_factory(profile=profile, headless=headless, verify_wait_seconds=verify_wait_seconds,
+                              viewport=viewport, blink_automation_off=blink_automation_off) as session:
+        for job in jobs:
+            if repo.store.is_paused(HOST):
+                stats['failed'] += 1
+                stats['results'].append({'url': job['url'], 'status': 'paused_by_peer'})
+                stats['status'] = 'paused'
+                break
+            url = job['url']
+            stats['attempted'] += 1
+            terminal_response = None
+            def runner(**kwargs):
+                nonlocal terminal_response
+                result = session.fetch(url)
+                if result.get('http_status') in (401, 403, 429):
+                    result = {**result, 'status': 'restricted', 'detail': f"HTTP {result['http_status']}"}
+                elif result.get('status') == 'media_only':
+                    terminal_response = result
+                    parsed = parse_article(result.get('html', ''), result['url'])
+                    if not parsed['blocks']:
+                        return result
+                    return {**result, 'status': 'ok'}
+                elif result.get('status') == 'deleted':
+                    terminal_response = result
+                return result
+            try:
+                result = collect_url(repo, url, output, profile=profile, headless=headless,
+                    verify_wait_seconds=verify_wait_seconds, allow_history=True, runner=runner)
+            except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                with repo.db:
+                    repo.db.execute("UPDATE wx_jobs SET status='failed',detail=? WHERE url=?", (str(exc), url))
+                stats['failed'] += 1
+                stats['results'].append({'url': url, 'status': 'failed', 'detail': str(exc)})
+                stats['status'] = 'incomplete'
+                break
+            if result['status'] in {'needs_verification', 'restricted', 'rate_limited', 'needs_login'}:
+                with repo.db:
+                    repo.db.execute('INSERT OR REPLACE INTO host_pauses(host,url,status,retry_after) VALUES(?,?,?,?)',
+                        (HOST, url, result['status'], ''))
+                stats['status'] = 'paused'
+                stats['failed'] += 1
+                stats['results'].append(result)
+                break
+            if terminal_response is not None:
+                original = terminal_response
+                raw = save_unreadable(original, url)
+                if original['status'] == 'deleted':
+                    repo.mark_deleted(url, raw)
+                elif result.get('status') == 'media_only':
+                    parsed = parse_article(raw, result['url'])
+                    account = repo.account(parsed)
+                    if account and account.get('source_selection') == 'user_selected':
+                        exists = repo.db.execute("SELECT 1 FROM sqlite_master WHERE name='wx_dx_articles'").fetchone()
+                        mapped = repo.db.execute('SELECT account_id FROM wx_dx_articles WHERE url=? AND original_id=?',
+                            (url, account['original_id'])).fetchone() if exists else None
+                        if not mapped or mapped['account_id'] != account['wechat_account_id']:
+                            account = None
+                    if not account or (job['expected_account'] and account['wechat_account_id'] != job['expected_account']):
+                        result = {**result, 'status': 'identity_mismatch'}
+                        with repo.db:
+                            repo.db.execute("UPDATE wx_jobs SET status='identity_mismatch',detail='媒体帖未通过来源身份核对' WHERE url=?", (url,))
+                    else:
+                        with repo.db:
+                            repo.db.execute("UPDATE wx_jobs SET status='media_only',detail='媒体无可读正文，原件已归档' WHERE url=?", (url,))
+                elif result.get('content_status') != 'unverified':
+                    with repo.db:
+                        repo.db.execute("UPDATE wx_jobs SET status='media_only',detail='图片或媒体无可读正文' WHERE url=?", (url,))
+                    result = {**result, 'status': 'media_only'}
+                if original['status'] == 'deleted' or result['status'] == 'media_only':
+                    stats['terminal'] += 1
+                    stats['results'].append(result)
+                    continue
+            if result['status'] == 'ok' and result.get('content_status') == 'unverified':
+                result = {**result, 'status': 'identity_mismatch'}
+                with repo.db:
+                    repo.db.execute("UPDATE wx_jobs SET status='identity_mismatch',detail='文章未通过来源身份核对' WHERE url=?", (url,))
+            if result['status'] == 'ok':
+                stats['succeeded'] += 1
+            else:
+                stats['failed'] += 1
+                stats['status'] = 'incomplete'
+            stats['results'].append(result)
+    stats['remaining'] = len(pending())
+    stats['unresolved'] = unresolved()
+    if stats['unresolved'] and stats['status'] == 'ok':
+        stats['status'] = 'incomplete'
+    return stats
+
+
+def _pause_reason(repo):
+    for row in repo.store.pauses():
+        if row['host'] == HOST and row.get('status'):
+            return row['status']
+    return None
+
+
+def _scope(account_ids, shard=None):
+    scope = list(dict.fromkeys(account_ids)) if account_ids is not None else None
+    parts = []
+    if scope is not None:
+        parts.append('expected_account IN (' + ','.join('?' for _ in scope) + ')')
+    if shard is not None:
+        count, index = shard
+        if not isinstance(count, int) or not isinstance(index, int) or count < 1 or not 0 <= index < count:
+            raise ValueError('shard必须为(总数,下标)，0<=下标<总数')
+        parts.append(f'(rowid % {count}) = {index}')
+    where = (' AND ' + ' AND '.join(parts)) if parts else ''
+    return scope, where
+
+
+def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=False,
+                          verify_wait_seconds=0, account_ids=None, resume=False, retry_failed=False,
+                          session_factory=BrowserSession, max_crash_restarts=5, crash_cooldown_seconds=60,
+                          verification_retries=2, verification_cooldown_seconds=1800,
+                          restart_cap_per_hour=6, rotate_profile_on_restart=True,
+                          max_article_attempts=3, shard=None, viewport=None, blink_automation_off=False,
+                          sleep_fn=time.sleep, clock=time.time):
+    """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
+
+    退出类别与决定纪律：
+    - 当轮抛异常（Chrome 进程崩溃/通信失败/超时并标记 failed 的任务）：冷却后换新 profile 自动重开，
+      只把当轮 failed 的 URL 重新入队，成功项与 identity_mismatch 等终态不重试。
+      单篇连续失败达到 max_article_attempts 次后标记 skipped（保留最后一次异常详情），
+      不再重试也不再消耗浏览器重建预算，队列继续推进。
+    - needs_verification / restricted / HTTP 限流提示：清 host_pauses 前先按 verification_cooldown
+      冷却，最多自动重试 verification_retries 轮；仍失败保留停批（留人工解除）。
+    - rate_limited / needs_login：绝不自动重开，立即持久停批返回。
+    - 所有重启计入小时窗口上限 restart_cap_per_hour，超限停止留人工；冷却时长记录进结果。
+    断点续跑由 SQLite 权威状态保证：成功项 status='done' 不会重抓，skipped 不算未解决。
+    """
+    for name, value in {'max_crash_restarts': max_crash_restarts, 'verification_retries': verification_retries,
+                        'crash_cooldown_seconds': crash_cooldown_seconds,
+                        'verification_cooldown_seconds': verification_cooldown_seconds,
+                        'restart_cap_per_hour': restart_cap_per_hour,
+                        'max_article_attempts': max_article_attempts}.items():
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f'{name}必须为非负整数')
+    output = Path(output)
+    scope, where = _scope(account_ids, shard)
+    params = scope or []
+    def pending():
+        return repo.store.rows("SELECT * FROM wx_jobs WHERE status='pending'" + where + ' ORDER BY rowid', params)
+    def unresolved():
+        return repo.db.execute("SELECT COUNT(*) FROM wx_jobs WHERE status NOT IN ('done','media_only','deleted','skipped')" + where, params).fetchone()[0]
+    base_profile = Path(profile) if profile is not None else output.parent / 'wechat_browser_profile'
+    aggregate = {'status': 'ok', 'attempted': 0, 'succeeded': 0, 'terminal': 0, 'failed': 0,
+                 'skipped': 0, 'restarts': 0, 'verification_retries_used': 0, 'sleep_seconds': 0,
+                 'stop_reason': None}
+    restarts = []
+    def cap_exceeded():
+        return len([t for t in restarts if clock() - t <= 3600]) >= restart_cap_per_hour
+    crash_left = max_crash_restarts
+    verify_left = verification_retries
+    current_profile = base_profile
+    auto_resume = False
+    while True:
+        try:
+            stats = fetch_batch(repo, output, limit=limit, profile=current_profile, headless=headless,
+                                verify_wait_seconds=verify_wait_seconds, account_ids=account_ids,
+                                resume=resume or auto_resume, retry_failed=retry_failed,
+                                session_factory=session_factory, shard=shard, viewport=viewport,
+                                blink_automation_off=blink_automation_off)
+            auto_resume = False
+            retry_failed = False
+            broken = False
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
+            stats = {'status': 'broken', 'attempted': 0, 'succeeded': 0, 'terminal': 0,
+                     'failed': 1, 'results': []}
+            broken = True
+        for field in ('attempted', 'succeeded', 'terminal', 'failed'):
+            aggregate[field] += stats.get(field, 0)
+        outcome = stats['status']
+        if outcome == 'ok':
+            break
+        if outcome == 'paused':
+            reason = _pause_reason(repo)
+            if reason in ('rate_limited', 'needs_login'):
+                aggregate.update(status='paused', stop_reason=reason or 'paused')
+                break
+            if verify_left <= 0:
+                aggregate.update(status='stopped', stop_reason='verification_retries_exhausted')
+                break
+            if cap_exceeded():
+                aggregate.update(status='stopped', stop_reason='restart_cap')
+                break
+            verify_left -= 1
+            aggregate['verification_retries_used'] += 1
+            restarts.append(clock())
+            aggregate['restarts'] = len(restarts)
+            aggregate['sleep_seconds'] += verification_cooldown_seconds
+            sleep_fn(verification_cooldown_seconds)
+            auto_resume = True
+            if rotate_profile_on_restart:
+                current_profile = base_profile.parent / (base_profile.name + f'.restart{len(restarts)}')
+            continue
+        failed_now = [r['url'] for r in stats.get('results', []) if r.get('status') == 'failed']
+        if not broken and not failed_now:
+            aggregate.update(status='incomplete', stop_reason='unresolved_non_crash')
+            break
+        if crash_left <= 0:
+            aggregate.update(status='stopped', stop_reason='crash_restarts_exhausted')
+            break
+        if cap_exceeded():
+            aggregate.update(status='stopped', stop_reason='restart_cap')
+            break
+        # 单篇连续失败预算：达到 max_article_attempts 的标记 skipped 并保留异常详情，
+        # 其余重新入队等待重建后续跑；全部被跳过时无需重建浏览器，直接继续队列。
+        retry_urls = []
+        if failed_now:
+            placeholders = ','.join('?' for _ in failed_now)
+            rows = repo.store.rows('SELECT url,attempts,detail FROM wx_jobs WHERE url IN (' + placeholders + ')', failed_now)
+            by_url = {r['url']: r for r in rows}
+            with repo.db:
+                for url in failed_now:
+                    row = by_url.get(url) or {}
+                    attempts = int(row.get('attempts') or 0) + 1
+                    if attempts >= max_article_attempts:
+                        detail = ((row.get('detail') or '') or '浏览器或入库失败') + f' |连续失败{attempts}次已跳过'
+                        repo.db.execute("UPDATE wx_jobs SET status='skipped',attempts=?,detail=? WHERE url=?",
+                                        (attempts, detail, url))
+                        aggregate['skipped'] += 1
+                    else:
+                        repo.db.execute("UPDATE wx_jobs SET status='pending',attempts=?,detail='' WHERE url=?",
+                                        (attempts, url))
+                        retry_urls.append(url)
+        if not broken and not retry_urls:
+            continue
+        crash_left -= 1
+        restarts.append(clock())
+        aggregate['restarts'] = len(restarts)
+        aggregate['sleep_seconds'] += crash_cooldown_seconds
+        sleep_fn(crash_cooldown_seconds)
+        if rotate_profile_on_restart:
+            current_profile = base_profile.parent / (base_profile.name + f'.restart{len(restarts)}')
+    aggregate['remaining'] = len(pending())
+    aggregate['unresolved'] = unresolved()
+    if aggregate['unresolved'] and aggregate['status'] == 'ok':
+        aggregate['status'] = 'incomplete'
+    return aggregate

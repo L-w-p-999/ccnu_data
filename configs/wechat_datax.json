@@ -1,0 +1,15 @@
+{
+  "db_path": "data/ccnu_web_pilot/pilot.sqlite3",
+  "accounts_path": "configs/wechat_accounts.json",
+  "registry_path": "data/ccnu_targets/registry.json",
+  "output_dir": "data/ccnu_wechat_datax",
+  "names_path": "configs/wechat_names.example.txt",
+  "pipeline_config": "configs/kb_pipeline.json",
+  "tabs": ["articles", "videos", "images"],
+  "max_calls": 100,
+  "max_spend": "2.00",
+  "api_interval": 1,
+  "browser_limit": 1000,
+  "headless": false,
+  "verify_wait_seconds": 0
+}

@@ -1,0 +1,18 @@
+{
+  "db_path": "data/ccnu_web_pilot/pilot.sqlite3",
+  "registry_path": "data/ccnu_targets/registry.json",
+  "accounts_path": "configs/wechat_accounts.json",
+  "discovery_pages": [
+    "https://www.ccnu.edu.cn/",
+    "https://jwc.ccnu.edu.cn/",
+    "https://xgb.ccnu.edu.cn/",
+    "https://gs.ccnu.edu.cn/",
+    "https://zjc.ccnu.edu.cn/",
+    "https://zs.ccnu.edu.cn/",
+    "https://zizhu.ccnu.edu.cn/"
+  ],
+  "interval": 5,
+  "article_limit": 100,
+  "image_hosts": ["mmbiz.qpic.cn", "mmbiz.qlogo.cn"],
+  "as_of": ""
+}

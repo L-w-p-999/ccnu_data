@@ -1,0 +1,89 @@
+// JSONL常驻工作进程：一次初始化一个专用context，逐篇只读取HTML正文。
+const {chromium}=require('playwright');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const readline=require('node:readline');
+const {readArticle,validArticle}=require('./browser.cjs');
+const allowed=new Set(['mp.weixin.qq.com','res.wx.qq.com','res2.wx.qq.com','mmbiz.qpic.cn','mmbiz.qlogo.cn','wx.qlogo.cn']);
+const verificationHosts=new Set(['captcha.gtimg.com','t.captcha.qq.com']);
+
+async function createWorker(options,providedContext){
+ let context=providedContext;
+ if(!context){
+  const profile=path.resolve(options.profile);
+  await fs.mkdir(profile,{recursive:true,mode:0o700});
+  const launchOptions={
+   channel:options.channel||'chrome',headless:Boolean(options.headless),serviceWorkers:'block',
+   acceptDownloads:false,timeout:30000,viewport:options.viewport&&Array.isArray(options.viewport)&&options.viewport.length===2
+    ?{width:options.viewport[0],height:options.viewport[1]}:{width:1200,height:900},
+  };
+  if(options.proxy&&typeof options.proxy==='object'&&typeof options.proxy.server==='string'&&options.proxy.server){
+   // Playwright 默认不跟随系统代理，需要显式传入出口。
+   launchOptions.proxy={server:options.proxy.server};
+   if(options.proxy.username)launchOptions.proxy.username=String(options.proxy.username);
+   if(options.proxy.password)launchOptions.proxy.password=String(options.proxy.password);
+  }
+  if(options.blink_automation_off===true){
+   // 仅对照试验：去除 navigator.webdriver 自动化标记；其余指纹（新profile会话/视口差异）由调度器保证。
+   launchOptions.args=['--disable-blink-features=AutomationControlled'];
+  }
+  context=await chromium.launchPersistentContext(profile,launchOptions);
+ }
+ await context.route('**/*',route=>{
+  const request=route.request();let u;
+  try{u=new URL(request.url());}catch{return route.abort();}
+  // 实测验证码需要引导、子框架与图片；仅官方验证页及其子框架放行这两个精确域。
+  let verificationResource=false;
+  if(options.verify_wait_seconds>0 && u.protocol==='https:' && verificationHosts.has(u.hostname) &&
+    !u.username && !u.password && (!u.port || u.port==='443') && !['media','font'].includes(request.resourceType())){
+   try{let rootFrame=request.frame();
+    while(rootFrame.parentFrame())rootFrame=rootFrame.parentFrame();
+    const frameUrl=new URL(rootFrame.url());
+    verificationResource=frameUrl.protocol==='https:' && frameUrl.hostname==='mp.weixin.qq.com' && frameUrl.pathname==='/mp/wappoc_appmsgcaptcha';
+   }catch{}
+  }
+  if(verificationResource)return route.fallback();
+  let verificationImage=false;
+  if(request.resourceType()==='image' && options.verify_wait_seconds>0 && u.hostname==='mp.weixin.qq.com'){
+   verificationImage=/wappoc_appmsgcaptcha|\/verify/.test(u.pathname);
+   try{verificationImage=verificationImage || /wappoc_appmsgcaptcha|\/verify/.test(request.frame().url()+' '+(request.headers()['referer']||''));}catch{}
+  }
+  if(u.protocol==='https:' && allowed.has(u.hostname) && !u.username && !u.password &&
+    (!['image','media','font'].includes(request.resourceType()) || verificationImage))return route.fallback();
+  return route.abort();
+ });
+ const page=context.pages()[0]||await context.newPage();
+ page.setDefaultTimeout(15000);
+ return {
+  async fetch(url){
+   if(!validArticle(url))throw new Error('只接受微信公开文章链接');
+   try{
+    const result=await readArticle(page,{url,verify_wait_seconds:options.verify_wait_seconds||0,allow_media:true,
+     keep_verification_open:options.keep_verification_open===true});
+    if(result.html && Buffer.byteLength(result.html)>32*1024*1024)throw new Error('文章HTML超过32MiB');
+    return {...result,images:[]};
+   }catch(error){
+    return {status:error.name==='TimeoutError'?'timeout':'browser_error',url,
+     detail:error.name==='TimeoutError'?'浏览器读取文章超时':('浏览器读取文章失败：'+error.name+': '+String(error.message).slice(0,500))};
+   }
+  },
+  async close(){await context.close();},
+ };
+}
+
+async function main(){
+ let worker=null;
+ const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity});
+ try{
+  for await(const line of input){
+   if(Buffer.byteLength(line)>16384)throw new Error('工作进程请求过大');
+   const message=JSON.parse(line);
+   if(message.action==='close')break;
+   if(message.action==='init' && !worker){worker=await createWorker(message);process.stdout.write(JSON.stringify({status:'ready'})+'\n');continue;}
+   if(message.action!=='fetch'||!worker)throw new Error('工作进程协议错误');
+   process.stdout.write(JSON.stringify(await worker.fetch(message.url))+'\n');
+  }
+ }finally{if(worker)await worker.close();}
+}
+if(require.main===module)main().catch(()=>{process.stderr.write('Chrome工作进程失败\n');process.exitCode=1;});
+module.exports={createWorker};

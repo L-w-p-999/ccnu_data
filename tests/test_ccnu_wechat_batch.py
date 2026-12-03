@@ -1,0 +1,539 @@
+"""批量正文采集：真实SQLite/Repository，仅浏览器网络边界替代。"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from ccnu_pilot.storage import Store
+from ccnu_wechat.repository import Repository
+try:
+    from ccnu_wechat.browser_batch import fetch_batch, fetch_batch_resilient, BrowserSession
+except ImportError:
+    fetch_batch = fetch_batch_resilient = BrowserSession = None
+
+ACCOUNT = {'wechat_account_id': 'WXA-ONE', 'display_name': '学校发布', 'biz_id': 'ABC=',
+           'organization_ids': ['ORG-ONE'], 'org_group': 'functional_office', 'authority_tier': 1,
+           'review_status': '通过', 'evidence_url': 'https://www.ccnu.edu.cn/wechat.htm', 'enabled': True}
+URL1 = 'https://mp.weixin.qq.com/s/one'
+URL2 = 'https://mp.weixin.qq.com/s/two'
+
+
+def response(url, *, biz='ABC=', mid='100', body='学校通知要求学生到指定地点提交申请材料，审核通过后办理相应手续。'):
+    return {'status': 'ok', 'http_status': 200, 'url': url, 'images': [],
+            'html': f'<h1 id="activity-name">学生申请通知</h1><span id="js_name">学校发布</span>'
+                    f'<span id="publish_time">2020-01-01</span><script>var biz="{biz}";var mid="{mid}";var idx="1";</script>'
+                    f'<div id="js_content"><p>{body}</p></div>'}
+
+
+class BatchTests(unittest.TestCase):
+    def setUp(self):
+        self.assertIsNotNone(fetch_batch, '批量常驻浏览器入口尚未实现')
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root/'pilot.sqlite3')
+        self.addCleanup(self.store.close)
+        self.repo = Repository(self.store)
+        self.repo.sync_accounts([ACCOUNT])
+
+    def factory(self, replies, before_fetch=None):
+        outer = self
+        class Session:
+            starts = 0
+            closes = 0
+            seen = []
+            def __init__(self, **kwargs):
+                Session.starts += 1
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                Session.closes += 1
+            def fetch(self, url):
+                if before_fetch:
+                    before_fetch(url)
+                self.seen.append(url)
+                item = replies[url]
+                if isinstance(item, Exception):
+                    raise item
+                return item
+        return Session
+
+    def test_one_session_commits_each_article_keeps_history_and_skips_done_on_resume(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        def before(url):
+            if url == URL2:
+                db = __import__('sqlite3').connect(self.root/'pilot.sqlite3')
+                try:
+                    self.assertEqual(db.execute('SELECT COUNT(*) FROM documents').fetchone()[0], 1)
+                finally:
+                    db.close()
+        session = self.factory({URL1: response(URL1), URL2: response(URL2, mid='200')}, before)
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session)
+            second = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session)
+        self.assertEqual(result['succeeded'], 2)
+        self.assertEqual(result['remaining'], 0)
+        self.assertEqual(second['attempted'], 0)
+        self.assertEqual(session.starts, 1)
+        self.assertEqual(session.closes, 1)
+        self.assertEqual(session.seen, [URL1, URL2])
+        self.assertEqual(len(self.store.rows('SELECT * FROM documents')), 2)
+        self.assertEqual({r['expected_account'] for r in self.store.rows('SELECT * FROM wx_jobs')}, {'WXA-ONE'})
+        self.assertEqual({r['published'] for r in self.store.rows('SELECT * FROM documents')}, {'2020-01-01'})
+
+    def test_challenge_persists_stop_and_restarting_does_not_open_browser(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        session = self.factory({URL1: {'status': 'needs_verification', 'url': URL1, 'http_status': 200}})
+        result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session)
+        self.assertEqual(result['status'], 'paused')
+        self.assertEqual(session.seen, [URL1])
+        self.assertTrue(self.store.is_paused('mp.weixin.qq.com'))
+        second = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session)
+        self.assertEqual(second['status'], 'paused')
+        self.assertEqual(session.starts, 1)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'pending')
+
+    def test_http_429_stops_even_if_result_says_ok(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        reply = response(URL1)
+        reply['http_status'] = 429
+        session = self.factory({URL1: reply})
+        result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session)
+        self.assertEqual(result['status'], 'paused')
+        self.assertEqual(self.store.rows('SELECT * FROM documents'), [])
+
+    def test_timeout_preserves_old_body_and_worker_failure_stops_batch(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.capture(URL1, response(URL1)['html'].encode())
+        self.repo.enqueue(URL1, 'refresh', 'WXA-ONE', force=True)
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        session = self.factory({URL1: TimeoutError('worker timed out')})
+        result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session)
+        self.assertEqual(result['failed'], 1)
+        self.assertEqual(len(self.store.rows('SELECT * FROM documents')), 1)
+        self.assertEqual(session.seen, [URL1])
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'pending')
+
+    def test_unverified_expected_account_is_not_reported_successful(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        session = self.factory({URL1: response(URL1, biz='OTHER')})
+        result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session)
+        self.assertEqual(result['succeeded'], 0)
+        self.assertEqual(result['failed'], 1)
+        self.assertEqual(self.store.rows('SELECT * FROM documents'), [])
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs')[0]['status'], 'identity_mismatch')
+
+    def test_limit_and_scope_only_consume_selected_pending_jobs(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-OTHER')
+        session = self.factory({URL1: response(URL1)})
+        result = fetch_batch(self.repo, self.root/'articles', limit=1, account_ids=['WXA-ONE'], session_factory=session)
+        self.assertEqual(result['succeeded'], 1)
+        self.assertEqual(result['remaining'], 0)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'pending')
+        with self.assertRaises(ValueError):
+            fetch_batch(self.repo, self.root/'articles', limit=0, session_factory=session)
+
+    def test_media_only_archives_html_without_claiming_text_and_delete_keeps_evidence(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        media = response(URL1, body='<img data-src="https://mmbiz.qpic.cn/a.png">')
+        media['status'] = 'media_only'
+        session = self.factory({URL1: media})
+        result = fetch_batch(self.repo, self.root/'articles', limit=1, session_factory=session)
+        self.assertEqual(result['terminal'], 1)
+        self.assertEqual(self.store.rows('SELECT content_status FROM wx_articles')[0]['content_status'], 'pending_ocr')
+        self.assertEqual(self.store.rows('SELECT * FROM documents'), [])
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs')[0]['status'], 'media_only')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        deleted = {'status': 'deleted', 'url': URL2, 'http_status': 200, 'html': '<body>该内容已被发布者删除</body>'}
+        result = fetch_batch(self.repo, self.root/'articles', limit=1, session_factory=self.factory({URL2: deleted}))
+        self.assertEqual(result['terminal'], 1)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'deleted')
+        manifest = json.loads(next((self.root/'articles'/'unreadable').glob('*.json')).read_text())
+        self.assertIn(manifest['status'], {'deleted', 'media_only'})
+
+    def test_video_only_without_parser_blocks_is_stored_as_terminal_original(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        media = response(URL1)
+        media['status'] = 'media_only'
+        media['html'] = media['html'].replace('<p>学校通知要求学生到指定地点提交申请材料，审核通过后办理相应手续。</p>', '<video></video>')
+        result = fetch_batch(self.repo, self.root/'articles', limit=1, session_factory=self.factory({URL1: media}))
+        self.assertEqual(result['terminal'], 1)
+        self.assertEqual(result['failed'], 0)
+        self.assertEqual(self.store.rows('SELECT * FROM documents'), [])
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs')[0]['status'], 'media_only')
+        self.assertIn(b'<video>', self.store.rows('SELECT html FROM wx_browser_unreadable')[0]['html'])
+
+    def test_wrong_account_media_is_not_accepted_as_terminal(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        media = response(URL1, biz='OTHER', body='<img data-src="https://mmbiz.qpic.cn/a.png">')
+        media['status'] = 'media_only'
+        result = fetch_batch(self.repo, self.root/'articles', limit=1, session_factory=self.factory({URL1: media}))
+        self.assertEqual(result['terminal'], 0)
+        self.assertEqual(result['failed'], 1)
+
+    def test_resume_with_failed_jobs_is_incomplete_even_when_no_pending_jobs(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        with self.store.db:
+            self.store.db.execute("UPDATE wx_jobs SET status='identity_mismatch' WHERE url=?", (URL1,))
+        session = self.factory({})
+        result = fetch_batch(self.repo, self.root/'articles', limit=1, session_factory=session)
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertEqual(result['unresolved'], 1)
+        self.assertEqual(result['attempted'], 0)
+        self.assertEqual(session.starts, 0)
+
+
+class SessionProtocolTests(unittest.TestCase):
+    def setUp(self):
+        self.assertIsNotNone(BrowserSession, '常驻worker会话尚未实现')
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def worker(self, action):
+        script = self.root/'worker.py'
+        script.write_text('import json,sys,time\nfor line in sys.stdin:\n m=json.loads(line)\n'
+            ' if m["action"]=="close":break\n'
+            ' if m["action"]=="init":print(json.dumps({"status":"ready"}),flush=True);continue\n'
+            +action+'\n')
+        original = subprocess.Popen
+        return patch('ccnu_wechat.browser_batch.subprocess.Popen',
+            side_effect=lambda *args, **kwargs: original([sys.executable, str(script)], **kwargs))
+
+    def test_protocol_uses_one_live_process_and_closes_it(self):
+        with self.worker(' print(json.dumps({"status":"ok","url":m["url"],"html":"正文"}),flush=True)'):
+            with BrowserSession(self.root/'profile') as session:
+                process = session.process
+                self.assertEqual(session.fetch(URL1)['url'], URL1)
+                self.assertEqual(session.fetch(URL2)['url'], URL2)
+                self.assertIs(session.process, process)
+                self.assertIsNone(process.poll())
+            self.assertIsNotNone(process.poll())
+
+    def test_protocol_timeout_terminates_worker(self):
+        with self.worker(' time.sleep(30)'):
+            with BrowserSession(self.root/'profile') as session:
+                process = session.process
+                session.timeout = 0.05
+                with self.assertRaises(TimeoutError):
+                    session.fetch(URL1)
+                self.assertIsNotNone(process.poll())
+
+    def test_protocol_rejects_oversized_response_without_unbounded_read(self):
+        with self.worker(' print("x"*200,flush=True)'), patch('ccnu_wechat.browser_batch.MAX_MESSAGE', 100):
+            with BrowserSession(self.root/'profile') as session:
+                with self.assertRaises(RuntimeError):
+                    session.fetch(URL1)
+
+    def test_worker_eof_is_reported_without_hanging(self):
+        with self.worker(' sys.exit(0)'):
+            with BrowserSession(self.root/'profile') as session:
+                with self.assertRaises(RuntimeError):
+                    session.fetch(URL1)
+
+
+class ResilientTests(unittest.TestCase):
+    """监督式采集：崩溃重启仅重试当轮失败、换新配置；验证码按冷却限次数；限流立即停批。"""
+
+    def setUp(self):
+        self.assertIsNotNone(fetch_batch_resilient, '监督式批量入口尚未实现')
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root/'pilot.sqlite3')
+        self.addCleanup(self.store.close)
+        self.repo = Repository(self.store)
+        self.repo.sync_accounts([ACCOUNT])
+
+    def factory(self, stages):
+        """stages[i] 是第 i 次浏览器会话的 url->回复|异常 映射；记录每次会话的 profile 与消费顺序。"""
+        outer = self
+        class Session:
+            starts = 0
+            closes = 0
+            profiles = []
+            seen = []
+            def __init__(self, **kwargs):
+                Session.starts += 1
+                Session.profiles.append(str(kwargs.get('profile')))
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                Session.closes += 1
+            def fetch(self, url):
+                Session.seen.append(url)
+                item = stages[min(Session.starts - 1, len(stages) - 1)][url]
+                if isinstance(item, Exception):
+                    raise item
+                return item
+        return Session
+
+    def sleeping(self, record):
+        def sleep_fn(seconds):
+            record.append(seconds)
+        return sleep_fn
+
+    def test_crash_restart_reuses_only_failed_job_and_rotates_profile(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        session = self.factory([{URL1: RuntimeError('worker died'), URL2: response(URL2)},
+                                {URL1: response(URL1), URL2: response(URL2, mid='200')}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, max_crash_restarts=3, restart_cap_per_hour=10,
+                crash_cooldown_seconds=60, sleep_fn=self.sleeping(sleeps))
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['succeeded'], 2)
+        self.assertEqual(result['restarts'], 1)
+        self.assertEqual(session.starts, 2)
+        self.assertEqual(sleeps, [60])
+        self.assertNotEqual(session.profiles[0], session.profiles[1])
+        self.assertEqual(session.seen, [URL1, URL1, URL2])
+        self.assertEqual(len(self.store.rows('SELECT * FROM documents')), 2)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'done')
+        self.assertTrue(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'] == 'done')
+
+    def test_crash_restart_cap_stops_for_human(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        session = self.factory([{URL1: RuntimeError('worker died')}, {URL1: RuntimeError('worker died')}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, max_crash_restarts=1, restart_cap_per_hour=10,
+                crash_cooldown_seconds=60, sleep_fn=self.sleeping(sleeps))
+        self.assertEqual(result['status'], 'stopped')
+        self.assertEqual(result['stop_reason'], 'crash_restarts_exhausted')
+        self.assertEqual(result['restarts'], 1)
+        self.assertEqual(session.starts, 2)
+        self.assertEqual(sleeps, [60])
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'], 'failed')
+
+    def test_verification_cools_down_then_retries_with_resume(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        challenge = {'status': 'needs_verification', 'url': URL1, 'http_status': 200}
+        session = self.factory([{URL1: challenge},
+                                {URL1: response(URL1), URL2: response(URL2, mid='200')}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, verification_retries=1, restart_cap_per_hour=10,
+                verification_cooldown_seconds=1800, sleep_fn=self.sleeping(sleeps))
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['succeeded'], 2)
+        self.assertEqual(result['verification_retries_used'], 1)
+        self.assertEqual(sleeps, [1800])
+        self.assertEqual(session.starts, 2)
+        self.assertFalse(self.store.is_paused('mp.weixin.qq.com'))
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'done')
+
+    def test_rate_limited_stops_immediately_without_restart(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        limited = {'status': 'rate_limited', 'url': URL1, 'http_status': 200, 'detail': '尝试太多'}
+        session = self.factory([{URL1: limited}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, verification_retries=5, restart_cap_per_hour=10,
+                sleep_fn=self.sleeping(sleeps))
+        self.assertEqual(result['status'], 'paused')
+        self.assertEqual(result['stop_reason'], 'rate_limited')
+        self.assertEqual(session.starts, 1)
+        self.assertEqual(sleeps, [])
+        self.assertTrue(self.store.is_paused('mp.weixin.qq.com'))
+
+    def test_verification_retries_exhausted_leave_persistent_pause(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        challenge = {'status': 'needs_verification', 'url': URL1, 'http_status': 200}
+        session = self.factory([{URL1: challenge}, {URL1: challenge}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, verification_retries=1, restart_cap_per_hour=10,
+                verification_cooldown_seconds=1800, sleep_fn=self.sleeping(sleeps))
+        self.assertEqual(result['status'], 'stopped')
+        self.assertEqual(result['stop_reason'], 'verification_retries_exhausted')
+        self.assertEqual(session.starts, 2)
+        self.assertTrue(self.store.is_paused('mp.weixin.qq.com'))
+
+    def test_hourly_restart_cap_stops_repeated_crashes(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        crash = [RuntimeError('worker died')]
+        session = self.factory([{URL1: crash[0]}, {URL1: crash[0]}, {URL1: crash[0]}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, max_crash_restarts=10, restart_cap_per_hour=2,
+                crash_cooldown_seconds=60, sleep_fn=self.sleeping(sleeps), clock=lambda: 1000.0)
+        self.assertEqual(result['status'], 'stopped')
+        self.assertEqual(result['stop_reason'], 'restart_cap')
+        self.assertEqual(session.starts, 3)
+        self.assertEqual(session.closes, 3)
+
+    def test_identity_mismatch_is_not_auto_retried(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        session = self.factory([{URL1: response(URL1, biz='OTHER'), URL2: response(URL2, mid='200')}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, max_crash_restarts=3, restart_cap_per_hour=10,
+                sleep_fn=self.sleeping(sleeps))
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertEqual(result['succeeded'], 1)
+        self.assertEqual(result['restarts'], 0)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'], 'identity_mismatch')
+
+    def test_stuck_article_is_skipped_after_budget_and_run_finishes(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        crash = RuntimeError('worker died')
+        session = self.factory([{URL1: crash, URL2: response(URL2, mid='200')},
+                                {URL1: crash},
+                                {URL1: crash},
+                                {URL2: response(URL2, mid='200')}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, max_crash_restarts=10, restart_cap_per_hour=10,
+                crash_cooldown_seconds=60, sleep_fn=self.sleeping(sleeps),
+                max_article_attempts=3)
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['succeeded'], 1)
+        self.assertEqual(result['skipped'], 1)
+        self.assertEqual(result['restarts'], 2)
+        self.assertEqual(sleeps, [60, 60])
+        row = self.store.rows('SELECT status, attempts, detail FROM wx_jobs WHERE url=?', (URL1,))[0]
+        self.assertEqual(row['status'], 'skipped')
+        self.assertEqual(row['attempts'], 3)
+        self.assertIn('已跳过', row['detail'])
+
+    def test_failed_article_recovers_within_budget(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        crash = RuntimeError('worker died')
+        session = self.factory([{URL1: crash}, {URL1: response(URL1)}])
+        sleeps = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=1000,
+                session_factory=session, max_crash_restarts=3, restart_cap_per_hour=10,
+                sleep_fn=self.sleeping(sleeps), max_article_attempts=3)
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['succeeded'], 1)
+        self.assertEqual(result['skipped'], 0)
+        self.assertEqual(result['restarts'], 1)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'], 'done')
+
+
+class ParallelTests(unittest.TestCase):
+    """并行对照实验：分片作用域、原子预约节流、并发全局停批联动、视口与自动化标记透传。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root/'pilot.sqlite3')
+        self.addCleanup(self.store.close)
+        self.repo = Repository(self.store)
+        self.repo.sync_accounts([ACCOUNT])
+
+    def factory(self, replies, before_fetch=None):
+        outer = self
+        class Session:
+            starts = 0
+            closes = 0
+            seen = []
+            def __init__(self, **kwargs):
+                Session.starts += 1
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                Session.closes += 1
+            def fetch(self, url):
+                if before_fetch:
+                    before_fetch(url)
+                self.seen.append(url)
+                item = replies[url]
+                if isinstance(item, Exception):
+                    raise item
+                return item
+        return Session
+
+    def test_record_request_reservation_keeps_global_gap(self):
+        first = self.store.record_request('mp.weixin.qq.com', URL1, min_gap=5)
+        second = self.store.record_request('mp.weixin.qq.com', URL2, min_gap=5)
+        rows = {r['id']: r for r in self.store.rows("SELECT * FROM requests WHERE host='mp.weixin.qq.com'")}
+        self.assertGreaterEqual(rows[second]['started'] - rows[first]['started'], 4.99)
+
+    def test_shard_scopes_jobs_and_preserves_other_shard(self):
+        for url in (URL1, URL2):
+            self.repo.enqueue(url, 'API', 'WXA-ONE')
+        session = self.factory({URL1: response(URL1), URL2: response(URL2, mid='200')})
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=1000, shard=(2, 1), session_factory=session)
+        self.assertEqual(result['succeeded'], 1)
+        self.assertEqual(session.seen, [URL1])
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'pending')
+
+    def test_shard_validation_rejects_bad_partition(self):
+        with self.assertRaises(ValueError):
+            fetch_batch(self.repo, self.root/'articles', shard=(2, 2))
+
+    def test_peer_pause_stops_worker_before_next_article(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        def flag_pause(url):
+            if url == URL1:
+                with self.store.db:
+                    self.store.db.execute("INSERT INTO host_pauses VALUES('mp.weixin.qq.com',?, 'rate_limited','')", (URL1,))
+        session = self.factory({URL1: response(URL1), URL2: response(URL2, mid='200')}, flag_pause)
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session)
+        self.assertEqual(result['status'], 'paused')
+        self.assertEqual(session.seen, [URL1])
+        self.assertTrue(self.store.is_paused('mp.weixin.qq.com'))
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'pending')
+
+    def test_session_options_carry_viewport_and_blink_flag(self):
+        session = BrowserSession(self.root/'profile', viewport=[1280, 800], blink_automation_off=True)
+        self.assertEqual(session.options['viewport'], [1280, 800])
+        self.assertIs(session.options['blink_automation_off'], True)
+        with self.assertRaises(ValueError):
+            BrowserSession(self.root/'profile', viewport=[1200])
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+class ExplicitResumeTests(unittest.TestCase):
+    setUp=BatchTests.setUp
+    factory=BatchTests.factory
+    def test_resume_requeues_only_requested_account_and_keeps_success(self):
+        self.repo.enqueue(URL1,'API','WXA-ONE');self.repo.enqueue(URL2,'API','WXA-OTHER')
+        with self.repo.db:
+            self.repo.db.execute("UPDATE wx_jobs SET status='needs_verification'")
+            self.repo.db.execute("INSERT INTO host_pauses VALUES('mp.weixin.qq.com',?,'needs_verification','')",(URL1,))
+        session=self.factory({URL1:response(URL1)})
+        result=fetch_batch(self.repo,self.root/'out',resume=True,account_ids=['WXA-ONE'],session_factory=session)
+        self.assertEqual(result['succeeded'],1)
+        self.assertEqual(self.repo.db.execute('SELECT status FROM wx_jobs WHERE url=?',(URL2,)).fetchone()[0],'needs_verification')
+        self.assertFalse(self.store.is_paused('mp.weixin.qq.com'))
+    def test_retry_failed_requeues_only_failures_and_skips_done(self):
+        self.repo.enqueue(URL1,'API','WXA-ONE');self.repo.enqueue(URL2,'API','WXA-ONE')
+        with self.repo.db:
+            self.repo.db.execute("UPDATE wx_jobs SET status='failed' WHERE url=?",(URL1,))
+            self.repo.db.execute("UPDATE wx_jobs SET status='done' WHERE url=?",(URL2,))
+        session=self.factory({URL1:response(URL1)})
+        result=fetch_batch(self.repo,self.root/'out',retry_failed=True,account_ids=['WXA-ONE'],session_factory=session)
+        self.assertEqual(result['succeeded'],1);self.assertEqual(session.seen,[URL1])

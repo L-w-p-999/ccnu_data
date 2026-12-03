@@ -68,10 +68,24 @@ class Store:
             return self.db.execute("SELECT COALESCE(MAX(started), 0) FROM requests WHERE host=?", (host,)).fetchone()[0]
         return self.db.execute("SELECT COALESCE(MAX(started), 0) FROM requests").fetchone()[0]
 
-    def record_request(self, host, url):
-        with self.db:
-            return self.db.execute("INSERT INTO requests(host,url,started) VALUES(?,?,?)",
-                                   (host, url, time.time())).lastrowid
+    def record_request(self, host, url, min_gap=0):
+        # min_gap>0 时在同一次 BEGIN IMMEDIATE 事务里预约未来时间槽：多进程并行下仍保持
+        # 全局最小间隔成立（后到者读到最新预订时间再顺延），不存在读改写竞争窗口。
+        if min_gap <= 0:
+            with self.db:
+                return self.db.execute("INSERT INTO requests(host,url,started) VALUES(?,?,?)",
+                                       (host, url, time.time())).lastrowid
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            last = self.db.execute("SELECT COALESCE(MAX(started), 0) FROM requests WHERE host=?", (host,)).fetchone()[0]
+            reserved = max(time.time(), last + min_gap)
+            rowid = self.db.execute("INSERT INTO requests(host,url,started) VALUES(?,?,?)",
+                                    (host, url, reserved)).lastrowid
+            self.db.commit()
+            return rowid
+        except BaseException:
+            self.db.rollback()
+            raise
 
     def record_response(self, request_id, status, outcome, pause=None):
         # HTTP 结果和停站状态一起提交，使异常退出后仍能保留访问限制记录。

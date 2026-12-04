@@ -13,7 +13,10 @@ from .attachment_schema import SCHEMA as ATTACHMENT_SCHEMA
 class Store:
     def __init__(self, db: Path):
         db.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(db)
+        # 多进程并行抓取时各进程同时建表/同步账号会短暂争用写锁；等 30 秒而不是 5 秒，
+        # 避免刚启动就 sqlite3.OperationalError: database is locked（2026-12-04 实测）。
+        self.db = sqlite3.connect(db, timeout=30)
+        self.db.execute('PRAGMA busy_timeout=30000')
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             PRAGMA foreign_keys = ON;

@@ -1,0 +1,516 @@
+[
+  {
+    "account_name": "华中师范大学",
+    "checked": false,
+    "wechat_account_id": "WXA-c0eec64157acb7d3",
+    "original_id": "gh_cb514a0f955c",
+    "identity_status": "verified",
+    "identity_evidence": "69795aa3-0f5e-4270-b397-5d44a06486dc",
+    "username": "ccnuwechat",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学研究生院",
+    "checked": false,
+    "identity_status": "verified_saved_search",
+    "original_id": "gh_e1ed601808a1",
+    "identity_evidence": "69795aa3-0f5e-4270-b397-5d44a06486dc",
+    "username": "CCNU_GRAD_EDU",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学计算机学院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_3f257a5c306f",
+    "identity_evidence": "f90ce28d-159a-4b4c-9207-923feaa437bb",
+    "username": "hs-jsjxy",
+    "verified": true
+  },
+  {
+    "account_name": "平安华大",
+    "checked": false,
+    "wechat_account_id": "WXA-2a575efdd9afa83f",
+    "original_id": "gh_80d568bb1321",
+    "identity_status": "verified",
+    "identity_evidence": "85029fca-d501-4aae-bf65-8b8c67175780",
+    "username": "hdbwc2024",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学本科生院",
+    "checked": true,
+    "identity_status": "verified_saved_search",
+    "original_id": "gh_c0d885f89720",
+    "identity_evidence": "df0b98e3-6137-4c71-968e-10efa78848ae",
+    "username": null,
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学学生会",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_e424171c119d",
+    "identity_evidence": "623c79d5-5f10-49c2-a78f-2f640f8c8134",
+    "username": "CCNU-SU",
+    "verified": true
+  },
+  {
+    "account_name": "华大就业汇",
+    "checked": false,
+    "identity_status": "verified_saved_search",
+    "original_id": "gh_ae44fa0ad7bd",
+    "identity_evidence": "69795aa3-0f5e-4270-b397-5d44a06486dc",
+    "username": "hs91580",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学图书馆",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_620be2f934cc",
+    "identity_evidence": "5b2e2f3c-1a78-4dab-ba2a-790206dce7cb",
+    "username": "ccnulibrary",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学信息管理学院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_58ed387d2544",
+    "identity_evidence": "84951586-e7f3-4cb9-a987-d4ea1c956737",
+    "username": "e-CCNU",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学人工智能教育学部",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_000f9ba44930",
+    "identity_evidence": "af82339d-e00e-4903-9785-465e0ddca65a",
+    "username": "FoAIE-CCNU",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学新闻传播学院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_ac7ec6987e01",
+    "identity_evidence": "f636cbb5-46f3-4bfc-854c-dec2fd85e2ab",
+    "username": "ccnujc",
+    "verified": true
+  },
+  {
+    "account_name": "华中师大大学生体育健康教育中心",
+    "checked": true,
+    "wechat_account_id": "WXA-5382dc6f55ef5ad6",
+    "original_id": "gh_ce0e670c99f5",
+    "identity_status": "verified",
+    "identity_evidence": "7c8957e3-e394-4df4-8ba4-148180270f51",
+    "username": null,
+    "verified": true
+  },
+  {
+    "account_name": "华大青年",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_55567d7e6047",
+    "identity_evidence": "db2cea7e-9dde-47ff-a78e-21a334e5926b",
+    "username": "ccnuyouthmc",
+    "verified": true
+  },
+  {
+    "account_name": "华大桂声",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_97e23119e773",
+    "identity_evidence": "d7e00482-1f60-4632-bd8d-76dea754676d",
+    "username": "huadaguisheng",
+    "verified": true
+  },
+  {
+    "account_name": "华大发布",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_cebf6c0b0d63",
+    "identity_evidence": "060fe215-83e1-47db-a11c-04c8d7e83bc0",
+    "username": "huadafabu",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学心理中心",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_7274e3e099cb",
+    "identity_evidence": "d9b27bb3-a645-4a3d-b1aa-58d58a014e59",
+    "username": "CCNU_xljk",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学文学院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_41c33f8c03d7",
+    "identity_evidence": "ca6dd9c9-5eff-499f-894c-0c9fa7588d51",
+    "username": "ccnuwy",
+    "verified": true
+  },
+  {
+    "account_name": "华中师大体育学院",
+    "checked": false,
+    "identity_status": "verified_saved_search",
+    "original_id": "gh_f8dff1e1a878",
+    "identity_evidence": "7c8957e3-e394-4df4-8ba4-148180270f51",
+    "username": "CCNUTY_",
+    "verified": true
+  },
+  {
+    "account_name": "华师之声VOC",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_9db88b8aecff",
+    "identity_evidence": "4c1fa5c3-dbba-461d-a33f-f28cf18c9d56",
+    "username": null,
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学资助中心",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_12b362490f94",
+    "identity_evidence": "ec239b12-6f8d-4e10-8e7d-d29e86a3e9c9",
+    "username": "ccnuzizhu51617877",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学博物馆",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_970a869c3652",
+    "identity_evidence": "3dcfa67c-5515-4eb8-8abe-af3ef253e972",
+    "username": null,
+    "verified": true
+  },
+  {
+    "account_name": "华大研究生",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_4850d7ce7b0f",
+    "identity_evidence": "f8b6167c-5cff-495c-96d5-ec11d0df4879",
+    "username": "ccnuyanjiusheng",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学公共管理学院",
+    "checked": false,
+    "identity_status": "verified_saved_search",
+    "original_id": "gh_7548db769d24",
+    "identity_evidence": "ca6dd9c9-5eff-499f-894c-0c9fa7588d51",
+    "username": "ccnu-spa",
+    "verified": false
+  },
+  {
+    "account_name": "华中师范大学研究生会",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_c82e38c6f0b0",
+    "identity_evidence": "7118747d-4ca1-4610-a8eb-7c0f6aeca7cf",
+    "username": "ccnugsu",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学沃隆港联合学院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_265de77a7870",
+    "identity_evidence": "f917e060-65ad-41db-81ae-13181981f342",
+    "username": "CCNUUOWJI",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学MBA",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_07a1767f3bbc",
+    "identity_evidence": "e39637ac-dff3-49e4-b4a5-c2fe9f70001a",
+    "username": "CCNUJGXYMBA",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学家庭教育研究中心",
+    "checked": false,
+    "identity_status": "verified_saved_search",
+    "original_id": "gh_6d613276a938",
+    "identity_evidence": "af82339d-e00e-4903-9785-465e0ddca65a",
+    "username": "ccnujtjyyjzx",
+    "verified": true
+  },
+  {
+    "account_name": "华中师大心理学院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_cd671fa74301",
+    "identity_evidence": "ba629f80-221b-4291-bf3f-b47272c19505",
+    "username": "ccnuxlxy",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学学报人文社会科学版",
+    "checked": false,
+    "identity_status": "verified_saved_search",
+    "original_id": "gh_5dcaa5db7ce3",
+    "identity_evidence": "689b95a1-b489-4ed3-9cbc-79dcda476738",
+    "username": "jccnucn",
+    "verified": true
+  },
+  {
+    "account_name": "当代师范生",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_0bc1392d3a08",
+    "identity_evidence": "797c27eb-3593-443a-a24b-a929d60e7ceb",
+    "username": "ddsfswx",
+    "verified": true
+  },
+  {
+    "account_name": "华大美美与共",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_e1edf63ba0c7",
+    "identity_evidence": "96692cef-4c9c-477a-b247-df8c5bd9af71",
+    "username": "minzushe2022",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学生物博物馆",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_ab1d328c67a7",
+    "identity_evidence": "eaed5fb5-962b-4e13-9ab8-098496d7307d",
+    "username": null,
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学前沿交叉研究院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_a84f660466c1",
+    "identity_evidence": "8fc7615a-7d74-407b-b8f9-7f325c69e98d",
+    "username": "CCNU_AFIR",
+    "verified": true
+  },
+  {
+    "account_name": "华大数统",
+    "checked": false,
+    "identity_status": "verified_saved_search",
+    "original_id": "gh_937b1c9514b6",
+    "identity_evidence": "84951586-e7f3-4cb9-a987-d4ea1c956737",
+    "username": "ccnums",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学国际部暨港澳台办",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_73e4c6b54e81",
+    "identity_evidence": "01b28aec-2a45-4598-8b1b-7d4dbb1a1db5",
+    "username": null,
+    "verified": false
+  },
+  {
+    "account_name": "华大生科院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_dc31bb7ffb61",
+    "identity_evidence": "4a0ec095-8144-490d-b6ef-49fe81ec5da3",
+    "username": "huadashengkeyuan",
+    "verified": true
+  },
+  {
+    "account_name": "素质课程中心",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_bd6908586692",
+    "identity_evidence": "a14fbf42-cfca-419a-aa0c-c1917c3b5f02",
+    "username": "ccnuszk",
+    "verified": true
+  },
+  {
+    "account_name": "华大先锋",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_e09dfbff98e9",
+    "identity_evidence": "f3a5f5cf-edc8-407b-b0fc-289046a65f3a",
+    "username": "ccnuzzb",
+    "verified": true
+  },
+  {
+    "account_name": "视频课程与教师发展",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_0d885ad50c88",
+    "identity_evidence": "24ff5e08-ad55-4010-805d-37a36deebd93",
+    "username": "ccnuvideolecture",
+    "verified": true
+  },
+  {
+    "account_name": "廉洁华大",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_6972a94d4dfb",
+    "identity_evidence": "1029a65c-ea0a-42af-9eb4-449cc1f7bb0c",
+    "username": "ljccnu",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学音乐学院",
+    "checked": false,
+    "original_id": "gh_8b1a1fe37195",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "ba629f80-221b-4291-bf3f-b47272c19505",
+    "username": "huadayinyuan",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学美术学院",
+    "checked": false,
+    "original_id": "gh_e1d7ef140e04",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "e39637ac-dff3-49e4-b4a5-c2fe9f70001a",
+    "username": null,
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学马克思主义学院",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_c74845653c2f",
+    "identity_evidence": "b534174d-b8dc-4c63-92ce-6324288e6ac9",
+    "username": null,
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学化学学院",
+    "checked": false,
+    "original_id": "gh_71b1e4c9a110",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "84951586-e7f3-4cb9-a987-d4ea1c956737",
+    "username": "ccnuchemistry",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学社会学院",
+    "checked": false,
+    "original_id": "gh_607548e7e2b4",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "623c79d5-5f10-49c2-a78f-2f640f8c8134",
+    "username": "sociologyccnu",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学政治与国际关系学院",
+    "checked": false,
+    "original_id": "gh_bad5c0bca296",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "060fe215-83e1-47db-a11c-04c8d7e83bc0",
+    "username": "ccnupolitics",
+    "verified": true
+  },
+  {
+    "account_name": "华中师大法学院",
+    "checked": false,
+    "original_id": "gh_357cb44fbbaf",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "db2cea7e-9dde-47ff-a78e-21a334e5926b",
+    "username": "ccnulawschool",
+    "verified": true
+  },
+  {
+    "account_name": "爱在华师CCNU",
+    "checked": false,
+    "original_id": "gh_6e3a47dca96e",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "db2cea7e-9dde-47ff-a78e-21a334e5926b",
+    "username": "ccnuqingzhilian",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学本科招生办",
+    "checked": false,
+    "wechat_account_id": "WXA-22aeabb17992282b",
+    "original_id": "gh_6ef275f35efd",
+    "identity_status": "verified",
+    "identity_evidence": "df0b98e3-6137-4c71-968e-10efa78848ae",
+    "username": "huashizhaoshengban",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学幼儿园",
+    "checked": false,
+    "identity_status": "unknown"
+  },
+  {
+    "account_name": "华中师范大学历史文化学院",
+    "checked": false,
+    "original_id": "gh_b5831e10d26e",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "ba629f80-221b-4291-bf3f-b47272c19505",
+    "username": "lswhxy",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学档案馆校史馆",
+    "checked": false,
+    "original_id": "gh_8e0dd6521ab7",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "3dcfa67c-5515-4eb8-8abe-af3ef253e972",
+    "username": "historymuseumofccnu",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学外国语学院",
+    "checked": false,
+    "original_id": "gh_20f31a6a44b6",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "ba629f80-221b-4291-bf3f-b47272c19505",
+    "username": "huazhongshidawaiyuan",
+    "verified": true
+  },
+  {
+    "account_name": "华中师范大学中国农村研究院",
+    "checked": false,
+    "original_id": "gh_83be6475f2ce",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "8fc7615a-7d74-407b-b8f9-7f325c69e98d",
+    "username": "ccun-ccrs",
+    "verified": true
+  },
+  {
+    "account_name": "CCNU政研学子",
+    "checked": false,
+    "original_id": "gh_5b52fb661b87",
+    "identity_status": "verified_saved_search",
+    "identity_evidence": "4c1fa5c3-dbba-461d-a33f-f28cf18c9d56",
+    "username": "CCRSTW",
+    "verified": false
+  },
+  {
+    "account_name": "华中师范大学政治学部",
+    "checked": false,
+    "identity_status": "unknown"
+  },
+  {
+    "account_name": "绿色农药全国重点实验室 武汉",
+    "checked": false,
+    "identity_status": "unknown"
+  },
+  {
+    "account_name": "华中师范大学工会",
+    "checked": false,
+    "identity_status": "verified_api_search",
+    "original_id": "gh_a1567270f32f",
+    "identity_evidence": "781542b0-a521-452b-be6c-b99a876a93d1",
+    "username": "CCNUXGH",
+    "verified": false
+  }
+]

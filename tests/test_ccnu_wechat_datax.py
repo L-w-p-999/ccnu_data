@@ -304,3 +304,64 @@ class ExactNameStopTests(unittest.TestCase):
         search=next(w for w in r['accounts'][0]['walks'] if w['endpoint']=='wechat.accounts.search')
         self.assertEqual(search['status'],'matched')
         self.assertEqual(search['complete'],0,'精确匹配不能伪报搜索末页')
+
+class ParallelPlanTests(unittest.TestCase):
+    """并行抓取的公众号↔浏览器映射计划（不启动子进程）。"""
+    def test_by_account_gives_each_account_one_browser_and_full_scope(self):
+        from ccnu_wechat_datax import parallel_worker_plan
+        plan=parallel_worker_plan(['WXA-a','WXA-b'],9,by_account=True)
+        self.assertEqual(plan,[{'shard':(1,0),'accounts':['WXA-a']},{'shard':(1,0),'accounts':['WXA-b']}])
+
+    def test_by_account_deduplicates_and_caps_at_eight(self):
+        from ccnu_wechat_datax import parallel_worker_plan
+        self.assertEqual([p['accounts'] for p in parallel_worker_plan(['A','A','B'],3,by_account=True)],[['A'],['B']])
+        with self.assertRaises(ValueError):parallel_worker_plan([],3,by_account=True)
+        with self.assertRaises(ValueError):parallel_worker_plan([f'A{i}' for i in range(9)],9,by_account=True)
+
+    def test_rowid_shard_plan_covers_every_index_exactly_once(self):
+        from ccnu_wechat_datax import parallel_worker_plan
+        plan=parallel_worker_plan(['A','B'],4)
+        self.assertEqual([p['shard'] for p in plan],[(4,0),(4,1),(4,2),(4,3)])
+        self.assertTrue(all(p['accounts']==['A','B'] for p in plan))
+
+class ParallelCliTests(unittest.TestCase):
+    def config(self,root):
+        names=root/'names.txt';names.write_text('学校发布\n',encoding='utf-8')
+        config=root/'config.json'
+        config.write_text(json.dumps({'db_path':str(root/'pilot.sqlite3'),'accounts_path':None,
+            'registry_path':None,'output_dir':str(root/'out'),'names_path':str(names)}),encoding='utf-8')
+        return config
+
+    def test_workers_by_account_routes_to_per_account_plan(self):
+        import ccnu_wechat_datax
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);seen={}
+            def fake(cfg,args,names,workers,by_account=False):
+                seen.update(workers=workers,by_account=by_account);return 0
+            with patch.object(ccnu_wechat_datax,'_parallel_fetch',side_effect=fake):
+                rc=ccnu_wechat_datax.main(['fetch','--config',str(self.config(root)),'--workers-by-account'])
+            self.assertEqual(rc,0);self.assertTrue(seen['by_account'])
+
+    def test_parallel_discover_is_rejected_before_calls(self):
+        import ccnu_wechat_datax
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with patch.object(ccnu_wechat_datax,'discover',side_effect=AssertionError('不得并行发现')):
+                self.assertEqual(ccnu_wechat_datax.main(['discover','--config',str(self.config(root)),'--workers','2']),2)
+
+class ShardStartupTests(unittest.TestCase):
+    """并行子进程启动时只读账号，不再重写 wx_accounts（2026-12-04 database is locked 回归）。"""
+    def test_shard_child_does_not_rewrite_accounts_on_startup(self):
+        import os
+        import types
+        import ccnu_wechat_datax
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg={'db_path':Path(tmp)/'pilot.sqlite3'}
+            with patch.dict(os.environ,{'CCNU_ACCOUNT_IDS':'["WXA-a"]'}), \
+                 patch('ccnu_wechat_datax.Repository.sync_accounts',side_effect=AssertionError('分片子进程不得重写账号')), \
+                 patch('ccnu_wechat_datax.run_fetch',return_value={'status':'ok'}) as fetch:
+                self.assertEqual(ccnu_wechat_datax._run_one(cfg,types.SimpleNamespace(command='fetch'),[],shard=(1,0)),0)
+            self.assertEqual(fetch.call_args.args[3],['WXA-a'])

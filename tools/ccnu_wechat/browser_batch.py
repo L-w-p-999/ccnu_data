@@ -21,9 +21,12 @@ class BrowserSession:
     """一个Node工作进程拥有一个Chrome context，不读取个人浏览器配置。"""
 
     def __init__(self, profile, headless=False, verify_wait_seconds=0, viewport=None,
-                 blink_automation_off=False, proxy=None):
+                 blink_automation_off=False, proxy=None, article_timeout_seconds=0):
         if not 0 <= verify_wait_seconds <= 300:
             raise ValueError('verify_wait_seconds必须为0—300秒')
+        if isinstance(article_timeout_seconds, bool) or not isinstance(article_timeout_seconds, int) \
+                or not 0 <= article_timeout_seconds <= 300:
+            raise ValueError('article_timeout_seconds必须为0—300秒')
         if viewport is not None:
             viewport = list(viewport)
             if len(viewport) != 2 or not all(isinstance(v, int) and 320 <= v <= 4096 for v in viewport):
@@ -36,6 +39,7 @@ class BrowserSession:
                      **({'password': str(proxy['password'])} if proxy.get('password') else {})}
         self.options = {'profile': str(Path(profile).resolve()), 'headless': bool(headless),
                         'verify_wait_seconds': verify_wait_seconds,
+                        'article_timeout_seconds': article_timeout_seconds,
                         'channel': os.environ.get('CCNU_BROWSER_CHANNEL', 'chrome')}
         if viewport is not None:
             self.options['viewport'] = viewport
@@ -154,7 +158,8 @@ class BrowserSession:
 
 def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verify_wait_seconds=0, account_ids=None, resume=False, retry_failed=False,
-                session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False):
+                session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False,
+                article_timeout_seconds=0, max_verification_skips=0):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -164,6 +169,11 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
         raise ValueError('limit必须为正整数')
     if not 0 <= verify_wait_seconds <= 300:
         raise ValueError('verify_wait_seconds必须为0—300秒')
+    if isinstance(article_timeout_seconds, bool) or not isinstance(article_timeout_seconds, int) \
+            or not 0 <= article_timeout_seconds <= 300:
+        raise ValueError('article_timeout_seconds必须为0—300秒')
+    if isinstance(max_verification_skips, bool) or not isinstance(max_verification_skips, int) or max_verification_skips < 0:
+        raise ValueError('max_verification_skips必须为非负整数')
     output = Path(output)
     scope, where = _scope(account_ids, shard)
     params = scope or []
@@ -205,8 +215,10 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
             repo.db.execute('INSERT OR REPLACE INTO wx_browser_unreadable VALUES(?,?,?,?,?,?)',
                 (url, original['status'], original.get('http_status'), raw, hashlib.sha256(raw).hexdigest(), time.time()))
         return raw
+    consecutive_verifications = 0
     with session_factory(profile=profile, headless=headless, verify_wait_seconds=verify_wait_seconds,
-                              viewport=viewport, blink_automation_off=blink_automation_off) as session:
+                              viewport=viewport, blink_automation_off=blink_automation_off,
+                              article_timeout_seconds=article_timeout_seconds) as session:
         for job in jobs:
             if repo.store.is_paused(HOST):
                 stats['failed'] += 1
@@ -240,6 +252,18 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 stats['results'].append({'url': url, 'status': 'failed', 'detail': str(exc)})
                 stats['status'] = 'incomplete'
                 break
+            if result['status'] != 'needs_verification':
+                consecutive_verifications = 0
+            if result['status'] == 'needs_verification' and max_verification_skips > 0:
+                # 单篇验证不整批停：等满 verify_wait_seconds 后标记该篇并切下一篇。
+                # 连续撞验证达到上限才持久停批，防止 IP 已被限制时继续扫全量。
+                consecutive_verifications += 1
+                stats['failed'] += 1
+                stats['results'].append(result)
+                if consecutive_verifications <= max_verification_skips:
+                    if stats['status'] == 'ok':
+                        stats['status'] = 'incomplete'
+                    continue
             if result['status'] in {'needs_verification', 'restricted', 'rate_limited', 'needs_login'}:
                 with repo.db:
                     repo.db.execute('INSERT OR REPLACE INTO host_pauses(host,url,status,retry_after) VALUES(?,?,?,?)',
@@ -256,12 +280,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 elif result.get('status') == 'media_only':
                     parsed = parse_article(raw, result['url'])
                     account = repo.account(parsed)
-                    if account and account.get('source_selection') == 'user_selected':
-                        exists = repo.db.execute("SELECT 1 FROM sqlite_master WHERE name='wx_dx_articles'").fetchone()
-                        mapped = repo.db.execute('SELECT account_id FROM wx_dx_articles WHERE url=? AND original_id=?',
-                            (url, account['original_id'])).fetchone() if exists else None
-                        if not mapped or mapped['account_id'] != account['wechat_account_id']:
-                            account = None
+                    if account and not repo.has_list_evidence(url, account):
+                        account = None
                     if not account or (job['expected_account'] and account['wechat_account_id'] != job['expected_account']):
                         result = {**result, 'status': 'identity_mismatch'}
                         with repo.db:
@@ -321,6 +341,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           verification_retries=2, verification_cooldown_seconds=1800,
                           restart_cap_per_hour=6, rotate_profile_on_restart=True,
                           max_article_attempts=3, shard=None, viewport=None, blink_automation_off=False,
+                          article_timeout_seconds=0, max_verification_skips=0,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
 
@@ -366,7 +387,9 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 verify_wait_seconds=verify_wait_seconds, account_ids=account_ids,
                                 resume=resume or auto_resume, retry_failed=retry_failed,
                                 session_factory=session_factory, shard=shard, viewport=viewport,
-                                blink_automation_off=blink_automation_off)
+                                blink_automation_off=blink_automation_off,
+                                article_timeout_seconds=article_timeout_seconds,
+                                max_verification_skips=max_verification_skips)
             auto_resume = False
             retry_failed = False
             broken = False

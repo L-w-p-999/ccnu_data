@@ -59,7 +59,8 @@ async function createWorker(options,providedContext){
    if(!validArticle(url))throw new Error('只接受微信公开文章链接');
    try{
     const result=await readArticle(page,{url,verify_wait_seconds:options.verify_wait_seconds||0,allow_media:true,
-     keep_verification_open:options.keep_verification_open===true});
+     keep_verification_open:options.keep_verification_open===true,
+     article_timeout_seconds:options.article_timeout_seconds||0});
     if(result.html && Buffer.byteLength(result.html)>32*1024*1024)throw new Error('文章HTML超过32MiB');
     return {...result,images:[]};
    }catch(error){

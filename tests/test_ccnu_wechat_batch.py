@@ -505,12 +505,43 @@ class ParallelTests(unittest.TestCase):
         self.assertTrue(self.store.is_paused('mp.weixin.qq.com'))
         self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL2,))[0]['status'], 'pending')
 
+    def test_verification_is_skipped_and_batch_continues(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        replies = {URL1: {'status': 'needs_verification', 'url': URL1, 'http_status': 200, 'detail': '验证'},
+                   URL2: response(URL2)}
+        session = self.factory(replies)
+        result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session,
+                             max_verification_skips=3)
+        self.assertEqual(session.seen, [URL1, URL2])
+        self.assertEqual(result['succeeded'], 1)
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertFalse(self.store.is_paused('mp.weixin.qq.com'))
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'],
+                         'needs_verification')
+
+    def test_consecutive_verification_reaches_limit_and_pauses(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        replies = {URL1: {'status': 'needs_verification', 'url': URL1, 'http_status': 200, 'detail': '验证'},
+                   URL2: {'status': 'needs_verification', 'url': URL2, 'http_status': 200, 'detail': '验证'}}
+        session = self.factory(replies)
+        result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session,
+                             max_verification_skips=1)
+        self.assertEqual(session.seen, [URL1, URL2])
+        self.assertEqual(result['status'], 'paused')
+        self.assertTrue(self.store.is_paused('mp.weixin.qq.com'))
+
     def test_session_options_carry_viewport_and_blink_flag(self):
-        session = BrowserSession(self.root/'profile', viewport=[1280, 800], blink_automation_off=True)
+        session = BrowserSession(self.root/'profile', viewport=[1280, 800], blink_automation_off=True,
+                                 article_timeout_seconds=10)
         self.assertEqual(session.options['viewport'], [1280, 800])
         self.assertIs(session.options['blink_automation_off'], True)
+        self.assertEqual(session.options['article_timeout_seconds'], 10)
         with self.assertRaises(ValueError):
             BrowserSession(self.root/'profile', viewport=[1200])
+        with self.assertRaises(ValueError):
+            BrowserSession(self.root/'profile', article_timeout_seconds=301)
 
 
 if __name__ == '__main__':

@@ -79,6 +79,49 @@ class SourceRefreshTests(unittest.TestCase):
   self.repo.sync_accounts([a]);self.repo.capture(URL,self.raw('gh_other'))
   self.assertEqual(self.store.rows('SELECT * FROM documents'),[])
 
+class UrlImportEvidenceTests(unittest.TestCase):
+ setUp=DataXPipelineTests.setUp
+ discover=DataXPipelineTests.discover
+ raw=DataXPipelineTests.raw
+ def account_id(self):
+  return self.store.rows('SELECT account_id FROM wx_accounts')[0]['account_id']
+ def import_table(self,url,account_id):
+  with self.repo.db:
+   self.repo.db.execute("CREATE TABLE IF NOT EXISTS wx_url_import_articles(import_id TEXT NOT NULL,url TEXT NOT NULL,account_id TEXT NOT NULL,metadata TEXT NOT NULL,PRIMARY KEY(import_id,url))")
+   self.repo.db.execute("INSERT OR REPLACE INTO wx_url_import_articles VALUES('imp',?,?,'{}')",(url,account_id))
+ def test_url_import_list_evidence_projects_without_datax_mapping(self):
+  self.discover()
+  with self.repo.db:self.repo.db.execute('DELETE FROM wx_dx_articles')
+  self.import_table(URL,self.account_id())
+  did=self.repo.capture(URL,self.raw())
+  self.assertEqual(len(self.store.rows('SELECT * FROM documents')),1)
+  self.assertEqual(self.store.rows('SELECT doc_id FROM wx_articles')[0]['doc_id'],did)
+ def test_capture_stores_body_once_without_html_copies(self):
+  self.discover()
+  with self.repo.db:self.repo.db.execute('DELETE FROM wx_dx_articles')
+  self.import_table(URL,self.account_id())
+  did=self.repo.capture(URL,self.raw())
+  version=self.store.rows('SELECT LENGTH(html) h,raw_hash FROM wx_versions WHERE doc_id=?',(did,))[0]
+  self.assertEqual(version['h'],0)
+  self.assertTrue(version['raw_hash'])
+  self.assertEqual(self.store.db.execute('SELECT LENGTH(html) FROM pages WHERE url=?',(URL,)).fetchone()[0],0)
+  self.assertTrue(self.store.db.execute('SELECT body FROM documents WHERE url=?',(URL,)).fetchone()[0].strip())
+ def test_url_import_row_for_other_account_is_not_evidence(self):
+  self.discover()
+  with self.repo.db:self.repo.db.execute('DELETE FROM wx_dx_articles')
+  self.import_table(URL,'WXA-OTHER')
+  self.repo.capture(URL,self.raw())
+  self.assertEqual(self.store.rows('SELECT * FROM documents'),[])
+ def test_sync_restores_projection_from_url_import_evidence(self):
+  self.discover();self.repo.capture(URL,self.raw())
+  with self.repo.db:self.repo.db.execute('DELETE FROM wx_dx_articles')
+  accounts=[json.loads(r['metadata']) for r in self.store.rows('SELECT metadata FROM wx_accounts')]
+  self.repo.sync_accounts(accounts)
+  self.assertEqual(self.store.rows('SELECT * FROM documents'),[])
+  self.import_table(URL,self.account_id())
+  self.repo.sync_accounts(accounts)
+  self.assertEqual(len(self.store.rows('SELECT * FROM documents')),1)
+
 class ModelPublishTests(unittest.TestCase):
  setUp=DataXPipelineTests.setUp
  discover=DataXPipelineTests.discover

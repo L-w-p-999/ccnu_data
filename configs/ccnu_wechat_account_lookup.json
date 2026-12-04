@@ -1,0 +1,574 @@
+[
+  {
+    "account_name": "华中师范大学计算机学院",
+    "requested_at": "2026-12-04T15:03:38+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "request_id": "f90ce28d-159a-4b4c-9207-923feaa437bb",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "resolution": "verified",
+    "exact_matches": [
+      {
+        "id": "gh_3f257a5c306f",
+        "username": "hs-jsjxy",
+        "verified": true
+      }
+    ],
+    "retried_with_same_idempotency_key": true
+  },
+  {
+    "account_name": "华中师范大学学生会",
+    "requested_at": "2026-12-04T15:03:39+0800",
+    "status": "ok",
+    "request_id": "623c79d5-5f10-49c2-a78f-2f640f8c8134",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_e424171c119d",
+        "username": "CCNU-SU",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学图书馆",
+    "requested_at": "2026-12-04T15:03:43+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "request_id": "5b2e2f3c-1a78-4dab-ba2a-790206dce7cb",
+    "items_returned": 14,
+    "exact_match_count": 1,
+    "retried_with_same_idempotency_key": true,
+    "exact_matches": [
+      {
+        "id": "gh_620be2f934cc",
+        "username": "ccnulibrary",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学信息管理学院",
+    "requested_at": "2026-12-04T15:03:44+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "84951586-e7f3-4cb9-a987-d4ea1c956737",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "resolution": "verified",
+    "exact_matches": [
+      {
+        "id": "gh_58ed387d2544",
+        "username": "e-CCNU",
+        "verified": true
+      }
+    ]
+  },
+  {
+    "account_name": "华中师范大学人工智能教育学部",
+    "requested_at": "2026-12-04T15:03:44+0800",
+    "status": "ok",
+    "request_id": "af82339d-e00e-4903-9785-465e0ddca65a",
+    "items_returned": 12,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_000f9ba44930",
+        "username": "FoAIE-CCNU",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学新闻传播学院",
+    "requested_at": "2026-12-04T15:03:49+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "f636cbb5-46f3-4bfc-854c-dec2fd85e2ab",
+    "items_returned": 14,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_ac7ec6987e01",
+        "username": "ccnujc",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华大青年",
+    "requested_at": "2026-12-04T15:03:49+0800",
+    "status": "ok",
+    "request_id": "db2cea7e-9dde-47ff-a78e-21a334e5926b",
+    "items_returned": 11,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_55567d7e6047",
+        "username": "ccnuyouthmc",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华大桂声",
+    "requested_at": "2026-12-04T15:03:54+0800",
+    "status": "ok",
+    "request_id": "d7e00482-1f60-4632-bd8d-76dea754676d",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_97e23119e773",
+        "username": "huadaguisheng",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华大发布",
+    "requested_at": "2026-12-04T15:03:57+0800",
+    "status": "ok",
+    "request_id": "060fe215-83e1-47db-a11c-04c8d7e83bc0",
+    "items_returned": 12,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_cebf6c0b0d63",
+        "username": "huadafabu",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学心理中心",
+    "requested_at": "2026-12-04T15:04:01+0800",
+    "status": "ok",
+    "request_id": "d9b27bb3-a645-4a3d-b1aa-58d58a014e59",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_7274e3e099cb",
+        "username": "CCNU_xljk",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学文学院",
+    "requested_at": "2026-12-04T15:04:05+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "ca6dd9c9-5eff-499f-894c-0c9fa7588d51",
+    "items_returned": 12,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_41c33f8c03d7",
+        "username": "ccnuwy",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华师之声VOC",
+    "requested_at": "2026-12-04T15:04:06+0800",
+    "status": "ok",
+    "request_id": "4c1fa5c3-dbba-461d-a33f-f28cf18c9d56",
+    "items_returned": 14,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_9db88b8aecff",
+        "username": null,
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学资助中心",
+    "requested_at": "2026-12-04T15:04:11+0800",
+    "status": "ok",
+    "request_id": "ec239b12-6f8d-4e10-8e7d-d29e86a3e9c9",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_12b362490f94",
+        "username": "ccnuzizhu51617877",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学博物馆",
+    "requested_at": "2026-12-04T15:04:16+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "request_id": "3dcfa67c-5515-4eb8-8abe-af3ef253e972",
+    "items_returned": 14,
+    "exact_match_count": 1,
+    "retried_with_same_idempotency_key": true,
+    "exact_matches": [
+      {
+        "id": "gh_970a869c3652",
+        "username": null,
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华大研究生",
+    "requested_at": "2026-12-04T15:04:17+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "f8b6167c-5cff-495c-96d5-ec11d0df4879",
+    "items_returned": 11,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_4850d7ce7b0f",
+        "username": "ccnuyanjiusheng",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学公共管理学院",
+    "requested_at": "2026-12-04T15:04:17+0800",
+    "status": "api_error",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true
+  },
+  {
+    "account_name": "华中师范大学研究生会",
+    "requested_at": "2026-12-04T15:04:18+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "7118747d-4ca1-4610-a8eb-7c0f6aeca7cf",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_c82e38c6f0b0",
+        "username": "ccnugsu",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学沃隆港联合学院",
+    "requested_at": "2026-12-04T15:04:19+0800",
+    "status": "ok",
+    "request_id": "f917e060-65ad-41db-81ae-13181981f342",
+    "items_returned": 1,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_265de77a7870",
+        "username": "CCNUUOWJI",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学MBA",
+    "requested_at": "2026-12-04T15:04:23+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "e39637ac-dff3-49e4-b4a5-c2fe9f70001a",
+    "items_returned": 14,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_07a1767f3bbc",
+        "username": "CCNUJGXYMBA",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学家庭教育研究中心",
+    "requested_at": "2026-12-04T15:04:23+0800",
+    "status": "api_error",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true
+  },
+  {
+    "account_name": "华中师大心理学院",
+    "requested_at": "2026-12-04T15:04:24+0800",
+    "status": "ok",
+    "request_id": "ba629f80-221b-4291-bf3f-b47272c19505",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_cd671fa74301",
+        "username": "ccnuxlxy",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学学报人文社学科学版",
+    "requested_at": "2026-12-04T15:04:32+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "request_id": "689b95a1-b489-4ed3-9cbc-79dcda476738",
+    "items_returned": 13,
+    "exact_match_count": 0,
+    "retried_with_same_idempotency_key": true,
+    "exact_matches": [],
+    "resolution": "not_found"
+  },
+  {
+    "account_name": "当代师范生",
+    "requested_at": "2026-12-04T15:04:32+0800",
+    "status": "ok",
+    "request_id": "797c27eb-3593-443a-a24b-a929d60e7ceb",
+    "items_returned": 14,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_0bc1392d3a08",
+        "username": "ddsfswx",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华大美美与共",
+    "requested_at": "2026-12-04T15:04:36+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "96692cef-4c9c-477a-b247-df8c5bd9af71",
+    "items_returned": 9,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_e1edf63ba0c7",
+        "username": "minzushe2022",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学生物博物馆",
+    "requested_at": "2026-12-04T15:04:37+0800",
+    "status": "ok",
+    "request_id": "eaed5fb5-962b-4e13-9ab8-098496d7307d",
+    "items_returned": 12,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_ab1d328c67a7",
+        "username": null,
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学前沿交叉研究院",
+    "requested_at": "2026-12-04T15:04:41+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "8fc7615a-7d74-407b-b8f9-7f325c69e98d",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_a84f660466c1",
+        "username": "CCNU_AFIR",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华大数统",
+    "requested_at": "2026-12-04T15:04:41+0800",
+    "status": "api_error",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true
+  },
+  {
+    "account_name": "华中师范大学国际部暨港澳台办",
+    "requested_at": "2026-12-04T15:04:42+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "01b28aec-2a45-4598-8b1b-7d4dbb1a1db5",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_73e4c6b54e81",
+        "username": null,
+        "verified": false
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华大生科院",
+    "requested_at": "2026-12-04T15:04:43+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "4a0ec095-8144-490d-b6ef-49fe81ec5da3",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_dc31bb7ffb61",
+        "username": "huadashengkeyuan",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "素质课程中心",
+    "requested_at": "2026-12-04T15:04:44+0800",
+    "status": "ok",
+    "request_id": "a14fbf42-cfca-419a-aa0c-c1917c3b5f02",
+    "items_returned": 12,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_bd6908586692",
+        "username": "ccnuszk",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华大先锋",
+    "requested_at": "2026-12-04T15:04:49+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "request_id": "f3a5f5cf-edc8-407b-b0fc-289046a65f3a",
+    "items_returned": 9,
+    "exact_match_count": 1,
+    "retried_with_same_idempotency_key": true,
+    "exact_matches": [
+      {
+        "id": "gh_e09dfbff98e9",
+        "username": "ccnuzzb",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "视频课程与教师发展",
+    "requested_at": "2026-12-04T15:04:49+0800",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "24ff5e08-ad55-4010-805d-37a36deebd93",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_0d885ad50c88",
+        "username": "ccnuvideolecture",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "廉洁华大",
+    "requested_at": "2026-12-04T15:04:50+0800",
+    "status": "ok",
+    "request_id": "1029a65c-ea0a-42af-9eb4-449cc1f7bb0c",
+    "items_returned": 14,
+    "exact_match_count": 1,
+    "exact_matches": [
+      {
+        "id": "gh_6972a94d4dfb",
+        "username": "ljccnu",
+        "verified": true
+      }
+    ],
+    "resolution": "verified"
+  },
+  {
+    "account_name": "华中师范大学马克思主义学院",
+    "status": "ok",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true,
+    "request_id": "b534174d-b8dc-4c63-92ce-6324288e6ac9",
+    "items_returned": 13,
+    "exact_match_count": 1,
+    "resolution": "verified",
+    "exact_matches": [
+      {
+        "id": "gh_c74845653c2f",
+        "username": null,
+        "verified": true
+      }
+    ]
+  },
+  {
+    "account_name": "华中师范大学政治学部",
+    "status": "api_error",
+    "error": "transport_error",
+    "retried_with_same_idempotency_key": true
+  },
+  {
+    "account_name": "绿色农药全国重点实验室 武汉",
+    "status": "api_error",
+    "error": "DataX: transport_error",
+    "retried_with_same_idempotency_key": true
+  },
+  {
+    "account_name": "华中师范大学工会",
+    "status": "ok",
+    "request_id": "781542b0-a521-452b-be6c-b99a876a93d1",
+    "items_returned": 11,
+    "exact_match_count": 1,
+    "retried_with_same_idempotency_key": true,
+    "exact_matches": [
+      {
+        "id": "gh_a1567270f32f",
+        "username": "CCNUXGH",
+        "verified": false
+      }
+    ],
+    "resolution": "verified"
+  }
+]

@@ -529,8 +529,10 @@ class WechatTests(unittest.TestCase):
             'images': []}, allow_history=True)
         self.assertEqual(result['status'], 'ok')
         self.assertEqual(len(self.store.rows('SELECT * FROM documents')), 1)
-        self.assertTrue(Path(result['text_path']).is_file())
-        self.assertIn('学生办理休学', Path(result['text_path']).read_text())
+        body = self.store.rows('SELECT body FROM documents')[0]['body']
+        self.assertIn('学生办理休学', body)
+        self.assertEqual(list((self.root / 'online').glob('*.html')), [])
+        self.assertEqual(list((self.root / 'online').glob('*.txt')), [])
         self.assertEqual(self.store.rows('SELECT outcome FROM requests')[0]['outcome'], 'browser:ok')
 
     def test_online_browser_challenge_returns_required_action_and_preserves_old_text(self):
@@ -559,7 +561,9 @@ class WechatTests(unittest.TestCase):
             'status': 'ok', 'url': URL, 'html': article().decode(), 'http_status': 200, 'images': []},
             allow_history=True)
         self.assertEqual(result['content_status'], 'unverified')
-        self.assertTrue(Path(result['text_path']).exists())
+        metadata = json.loads(self.store.rows('SELECT metadata FROM wx_articles')[0]['metadata'])
+        self.assertIn('学生办理休学', metadata['body'])
+        self.assertEqual(list((self.root / 'online').glob('*.html')), [])
         self.assertEqual(self.store.rows('SELECT * FROM documents'), [])
 
     def test_online_browser_image_fragment_does_not_prevent_archiving(self):

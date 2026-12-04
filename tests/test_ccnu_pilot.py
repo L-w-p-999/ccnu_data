@@ -112,3 +112,12 @@ class PilotTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class StoreConcurrencyTests(unittest.TestCase):
+    def test_busy_timeout_covers_parallel_startup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / 'kb.sqlite3')
+            try:
+                self.assertGreaterEqual(store.db.execute('PRAGMA busy_timeout').fetchone()[0], 30000)
+            finally:
+                store.close()

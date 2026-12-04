@@ -52,3 +52,19 @@ test('reader survives execution context replacement during navigation',async()=>
   await context.close();
  }finally{await browser.close();}
 });
+
+test('article timeout skips a page that never produces text',async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+  const context=await browser.newContext();
+  await context.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',
+    body:'<html><body><div id="js_content"></div></body></html>'}));
+  const page=await context.newPage();
+  const started=Date.now();
+  const result=await readArticle(page,{url:'https://mp.weixin.qq.com/s/video',verify_wait_seconds:0,
+    article_timeout_seconds:1});
+  assert.equal(result.status,'timeout');
+  assert.ok(Date.now()-started<5000,'timeout should fire quickly');
+  await context.close();
+ }finally{await browser.close();}
+});

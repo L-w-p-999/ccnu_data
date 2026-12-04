@@ -31,7 +31,9 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
     kwargs = dict(limit=cfg['browser_limit'], profile=profile,
                   headless=args.headless or cfg['headless'], verify_wait_seconds=cfg['verify_wait_seconds'],
                   resume=args.resume_browser, retry_failed=args.retry_failed, account_ids=account_ids,
-                  shard=shard, viewport=viewport, blink_automation_off=args.blink_off or cfg['blink_automation_off'])
+                  shard=shard, viewport=viewport, blink_automation_off=args.blink_off or cfg['blink_automation_off'],
+                  article_timeout_seconds=cfg['article_timeout_seconds'],
+                  max_verification_skips=cfg['max_verification_skips'])
     if args.auto_restart or cfg['auto_restart']:
         from ccnu_wechat.browser_batch import fetch_batch_resilient
         return fetch_batch_resilient(repo, cfg['output_dir']/'browser_articles', **kwargs,
@@ -103,7 +105,8 @@ def load_settings(path):
               'tabs':list(TABS),'max_calls':100,'max_spend':'2.00','browser_limit':1000,'api_interval':1,
               'headless':False,'verify_wait_seconds':0,'auto_restart':False,'max_crash_restarts':5,
               'crash_cooldown_seconds':60,'verification_retries':2,'verification_cooldown_seconds':1800,
-              'restart_cap_per_hour':6,'blink_automation_off':False,'max_article_attempts':3}
+              'restart_cap_per_hour':6,'blink_automation_off':False,'max_article_attempts':3,
+              'article_timeout_seconds':0,'max_verification_skips':0}
     defaults.update(raw)
     for k in ('db_path','accounts_path','registry_path','output_dir','names_path','pipeline_config'):
         if defaults[k]:
@@ -111,6 +114,8 @@ def load_settings(path):
         else:defaults[k]=None
     if not defaults['db_path'] or not defaults['output_dir']:raise ValueError('必须配置数据库和输出目录')
     if defaults['api_interval']<1:raise ValueError('DataX请求间隔至少1秒')
+    if isinstance(defaults['article_timeout_seconds'],bool) or not isinstance(defaults['article_timeout_seconds'],int) or not 0<=defaults['article_timeout_seconds']<=300:raise ValueError('article_timeout_seconds必须为0—300秒')
+    if isinstance(defaults['max_verification_skips'],bool) or not isinstance(defaults['max_verification_skips'],int) or defaults['max_verification_skips']<0:raise ValueError('max_verification_skips必须为非负整数')
     if not defaults['tabs'] or set(defaults['tabs'])-set(TABS):raise ValueError('非法tabs')
     return defaults
 
@@ -119,9 +124,12 @@ def _run_one(cfg,args,names,shard=None,viewport=None):
     store=Store(cfg['db_path'])
     try:
         repo=Repository(store)
-        current={r['account_id']:json.loads(r['metadata']) for r in store.rows('SELECT * FROM wx_accounts')}
-        for a in load_accounts(cfg['registry_path'],cfg['accounts_path']):current[a['wechat_account_id']]={**current.get(a['wechat_account_id'],{}),**a}
-        repo.sync_accounts(list(current.values()))
+        if shard is None:
+            # 分片子进程只读父进程已同步的账号；并行启动时不重复 DELETE/重写 wx_accounts，
+            # 否则多个子进程同时写同一张表会撞 database is locked。
+            current={r['account_id']:json.loads(r['metadata']) for r in store.rows('SELECT * FROM wx_accounts')}
+            for a in load_accounts(cfg['registry_path'],cfg['accounts_path']):current[a['wechat_account_id']]={**current.get(a['wechat_account_id'],{}),**a}
+            repo.sync_accounts(list(current.values()))
         if shard is None:
             if args.command in {'discover','run'}:
                 client=DataXClient(store.db,os.environ.get('DATAXAPI_API_KEY',''),max_calls=cfg['max_calls'],max_spend=cfg['max_spend'],interval=cfg['api_interval'])
@@ -148,9 +156,24 @@ def _run_one(cfg,args,names,shard=None,viewport=None):
     finally:store.close()
 
 
-def _parallel_fetch(cfg,args,names,workers):
-    """父进程持采集锁；先做账号同步与映射导出，再派 N 个子进程按 rowid 分片抓取并通过
-    SQLite 共享全局5秒节流与停批；父进程等待全部结束并汇总。"""
+def parallel_worker_plan(account_ids, workers, *, by_account=False):
+    """拆分并行抓取工作：默认按 rowid 分片，by_account 时一个公众号一个浏览器进程。
+
+    两种模式都共用 SQLite requests 表的全局最小间隔预约和 host_pauses 停批，
+    所以并行只提高本地页面处理吞吐，不会突破 5 秒全局节流。
+    """
+    ids=list(dict.fromkeys(account_ids or []))
+    if by_account:
+        if not ids:raise ValueError('按公众号并行需要至少一个已解析的公众号')
+        if len(ids)>8:raise ValueError('按公众号并行最多8个公众号')
+        return [{'shard':(1,0),'accounts':[account_id]} for account_id in ids]
+    return [{'shard':(workers,index),'accounts':list(ids) or None} for index in range(workers)]
+
+
+def _parallel_fetch(cfg,args,names,workers,by_account=False):
+    """父进程持采集锁；先做账号同步与映射导出，再派 N 个子进程抓取并通过
+    SQLite 共享全局5秒节流与停批；父进程等待全部结束并汇总。
+    by_account=True 时每个公众号独占一个浏览器进程（--workers-by-account）。"""
     store=Store(cfg['db_path'])
     try:
         repo=Repository(store)
@@ -159,8 +182,8 @@ def _parallel_fetch(cfg,args,names,workers):
         repo.sync_accounts(list(current.values()))
         state=export_mappings(repo,cfg['output_dir'],names=names,tabs=cfg['tabs'])
         account_ids=[a['account_id'] for a in state['accounts'] if a['account_id']]
-        env=os.environ.copy()
-        env['CCNU_ACCOUNT_IDS']=json.dumps(account_ids,ensure_ascii=False)
+        plan=parallel_worker_plan(account_ids,workers,by_account=by_account)
+        workers=len(plan)
         base=[sys.executable,'-X','utf8','-u',str(Path(__file__).resolve()),'fetch',
               '--config',str(Path(args.config).resolve())]
         if args.headless or cfg['headless']:base.append('--headless')
@@ -172,14 +195,20 @@ def _parallel_fetch(cfg,args,names,workers):
         if args.browser_limit is not None:base+=['--browser-limit',str(args.browser_limit)]
         procs=[]
         profile_root=cfg['db_path'].parent
-        for index in range(workers):
+        for index,item in enumerate(plan):
             width,height=VIEWPORT_VARIANTS[index%len(VIEWPORT_VARIANTS)]
-            cmd=base+['--shard',f'{workers}/{index}','--viewport',f'{width}x{height}',
-                      '--profile',str(profile_root/f'wechat_browser_profile.w{index}')]
+            count,shard_index=item['shard']
+            env=os.environ.copy()
+            env['CCNU_ACCOUNT_IDS']=json.dumps(item['accounts'],ensure_ascii=False)
+            profile=profile_root/(f"wechat_browser_profile.{item['accounts'][0]}" if by_account
+                                  else f'wechat_browser_profile.w{index}')
+            cmd=base+['--shard',f'{count}/{shard_index}','--viewport',f'{width}x{height}',
+                      '--profile',str(profile)]
             procs.append(subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env))
         workers_out=[]
         combined={'status':'ok','attempted':0,'succeeded':0,'terminal':0,'failed':0,
-                  'restarts':0,'verification_retries_used':0,'sleep_seconds':0,'workers':workers}
+                  'restarts':0,'verification_retries_used':0,'sleep_seconds':0,'workers':workers,
+                  'mode':'by_account' if by_account else 'rowid_shard'}
         for index,proc in enumerate(procs):
             out,err=proc.communicate()
             entry={'worker':index,'returncode':proc.returncode,'stderr':err.strip()[-400:]}
@@ -214,6 +243,7 @@ def main(argv=None):
     parser.add_argument('--blink-off',action='store_true',help='去除navigator.webdriver自动化标记（仅用户要求的对照实验）')
     parser.add_argument('--verify-wait',type=int,help='覆盖配置验证窗口秒数（无头建议0）')
     parser.add_argument('--workers',type=int,default=1,help='并行分片工作进程数；>1时每个子进程一个独立无头/有头浏览器与profile')
+    parser.add_argument('--workers-by-account',action='store_true',help='按公众号并行：每个公众号一个浏览器进程（最多8个，忽略--workers）')
     parser.add_argument('--shard',help='内部参数：子进程分片 总数/下标（不抢采集锁）')
     parser.add_argument('--viewport',help='内部参数：子进程视口 宽x高')
     parser.add_argument('--profile',type=Path,help='内部参数：子进程独立浏览器profile目录')
@@ -234,10 +264,13 @@ def main(argv=None):
             print(json.dumps({'dry_run':True,'accounts':len(names),'db_path':str(cfg['db_path']),'output_dir':str(cfg['output_dir']),
                 'tabs':cfg['tabs'],'max_calls':cfg['max_calls'],'max_spend':cfg['max_spend'],
                 'api_key_configured':bool(os.environ.get('DATAXAPI_API_KEY','').strip()),'command':args.command,
-                'workers':args.workers,'headless':args.headless or cfg['headless'],
+                'workers':args.workers,'workers_by_account':args.workers_by_account,
+                'headless':args.headless or cfg['headless'],
                 'auto_restart':args.auto_restart or cfg['auto_restart'],
                 'blink_off':args.blink_off or cfg['blink_automation_off'],
-                'verify_wait_seconds':cfg['verify_wait_seconds']},ensure_ascii=False,indent=2));return 0
+                'verify_wait_seconds':cfg['verify_wait_seconds'],
+                'article_timeout_seconds':cfg['article_timeout_seconds'],
+                'max_verification_skips':cfg['max_verification_skips']},ensure_ascii=False,indent=2));return 0
         shard=None
         if args.shard:shard=tuple(int(v) for v in args.shard.split('/',1))
         viewport=None
@@ -245,9 +278,11 @@ def main(argv=None):
             parts=[int(v) for v in args.viewport.lower().split('x',1)]
             if len(parts)!=2:raise ValueError('--viewport须为 宽x高')
             viewport=parts
-        if args.workers>1 and shard is None:
+        if (args.workers>1 or args.workers_by_account) and shard is None:
+            if args.command not in {'fetch','run'}:
+                raise ValueError('并行抓取只用于 fetch/run；discover 请单进程按预算续跑')
             with crawl_lock(cfg['db_path'].parent):
-                return _parallel_fetch(cfg,args,names,args.workers)
+                return _parallel_fetch(cfg,args,names,args.workers,by_account=args.workers_by_account)
         if shard is not None:
             return _run_one(cfg,args,names,shard=shard,viewport=viewport)
         with crawl_lock(cfg['db_path'].parent):

@@ -11,6 +11,8 @@ function validArticle(value) {
 async function readArticle(page,options) {
     let verificationVisits=0;
     let loopUrl='';
+    const startedAt=Date.now();
+    const articleTimeoutMs=Math.max(0,Number(options.article_timeout_seconds)||0)*1000;
     const onNavigation=frame=>{
       if(frame!==page.mainFrame())return;
       try{
@@ -23,7 +25,8 @@ async function readArticle(page,options) {
     };
     page.on('framenavigated',onNavigation);
     try{
-    const response=await page.goto(options.url,{waitUntil:'commit',timeout:45000});
+    const response=await page.goto(options.url,{waitUntil:'commit',
+      timeout:articleTimeoutMs?Math.min(45000,articleTimeoutMs):45000});
     if([401,403,429].includes(response?.status()))return {status:'restricted',url:page.url(),http_status:response.status(),detail:`HTTP ${response.status()}`};
     // 同步外部脚本可能阻塞DOM解析，实际导航响应却已包含完整公开正文。
     let responseHtml='';
@@ -75,6 +78,11 @@ async function readArticle(page,options) {
         if(parsed.heading && parsed.body)return {status:'ok',url:page.url(),http_status:response.status(),html:responseHtml,html_source:'response'};
         if(options.allow_media && parsed.heading && parsed.media)return {status:'media_only',url:page.url(),http_status:response.status(),html:responseHtml,html_source:'response',detail:'文章只有图片或媒体，尚无可读正文'};
       }
+      // 单篇硬上限：非验证页超过 article_timeout_seconds 仍无正文，直接返回并切下一篇。
+      // 验证页仍按 verify_wait_seconds 给人工处理时间，不受此上限影响。
+      if(articleTimeoutMs && !challenge && Date.now()-startedAt>=articleTimeoutMs)
+        return {status:'timeout',url:state.url,http_status:response?.status(),
+          detail:`单篇超过${articleTimeoutMs/1000}秒未取得正文，已跳过`};
       if(challenge && Date.now()>=deadline) return {status:'needs_verification',url:state.url,http_status:response?.status(),detail:'请在专用 Chrome 窗口完成微信验证，再重试；程序不自动解验证码'};
       if(!challenge && Date.now()>=deadline+45000) return {status:'unavailable',url:state.url,http_status:response?.status(),detail:state.visible.slice(0,400)||'未取得正文'};
       await page.waitForTimeout(500);

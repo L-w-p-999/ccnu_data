@@ -111,6 +111,28 @@ class Repository:
                 matches.append(a)
         return matches[0] if len(matches) == 1 else None
 
+
+    def has_list_evidence(self, url, account):
+        """列表证据：DataX 枚举，或 URL 导入包中明确归属该账号的条目。
+
+        仅约束 user_selected 来源；审核通过的来源沿用原准入。导入包不是 DataX
+        枚举，不能写入 wx_dx_articles 或声称 API 遍历完成。
+        """
+        if not account or account.get('source_selection') != 'user_selected':
+            return True
+        original = account.get('original_id')
+        if not original:
+            return False
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='wx_dx_articles'").fetchone():
+            if self.db.execute('SELECT 1 FROM wx_dx_articles WHERE url=? AND original_id=?',
+                               (url, original)).fetchone():
+                return True
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='wx_url_import_articles'").fetchone():
+            if self.db.execute('SELECT 1 FROM wx_url_import_articles WHERE url=? AND account_id=?',
+                               (url, account['wechat_account_id'])).fetchone():
+                return True
+        return False
+
     def _merge_alias_record(self, keep, remove):
         """保留首次归档的 ID；将后来才证明同一身份的记录折叠为别名。"""
         did, old = keep["doc_id"], remove["doc_id"]
@@ -155,12 +177,8 @@ class Repository:
         canonical = previous["url"] if previous else url
         if previous and previous["account_id"] and account and previous["account_id"] != account["wechat_account_id"]:
             raise ValueError("文章账号与已归档身份冲突")
-        if account and account.get('source_selection') == 'user_selected':
-            exists = self.db.execute("SELECT 1 FROM sqlite_master WHERE name='wx_dx_articles'").fetchone()
-            mapped = self.db.execute('SELECT account_id FROM wx_dx_articles WHERE url=? AND original_id=?',
-                (url, account['original_id'])).fetchone() if exists else None
-            if not mapped or mapped['account_id'] != account['wechat_account_id']:
-                account = None
+        if account and not any(self.has_list_evidence(u, account) for u in {url, resolved_url}):
+            account = None
         if previous and previous['account_id'] and not account:
             raise ValueError('本次页面账号未通过核验，保留旧有效正文')
         images = [b for b in parsed["blocks"] if b["kind"] == "image" and b["url"]]
@@ -194,7 +212,8 @@ class Repository:
             self.db.execute("INSERT INTO wx_aliases VALUES(?,?) ON CONFLICT(url) DO UPDATE SET doc_id=excluded.doc_id", (resolved_url, did))
             if not previous or previous["content_hash"] != content_hash:
                 version = self.db.execute("SELECT COALESCE(MAX(version),0)+1 FROM wx_versions WHERE doc_id=?", (did,)).fetchone()[0]
-                self.db.execute("INSERT INTO wx_versions VALUES(?,?,?,?,?,?,?)", (did, version, time.time(), digest(raw), content_hash, raw, json.dumps(parsed, ensure_ascii=False)))
+                # 只存正文一份：版本表仅保留哈希与结构化元数据，不再存整页HTML。
+                self.db.execute("INSERT INTO wx_versions VALUES(?,?,?,?,?,?,?)", (did, version, time.time(), digest(raw), content_hash, b'', json.dumps(parsed, ensure_ascii=False)))
             current_urls = {b["url"] for b in images}
             for old in self.store.rows("SELECT url FROM wx_assets WHERE doc_id=?", (did,)):
                 if old["url"] not in current_urls:
@@ -212,19 +231,19 @@ class Repository:
         self.db.execute("DELETE FROM fulltext WHERE url=?", (url,))
         self.db.execute("DELETE FROM documents WHERE url=?", (url,))
         account = self.account(p)
-        if account and account.get('source_selection') == 'user_selected':
-            exists = self.db.execute("SELECT 1 FROM sqlite_master WHERE name='wx_dx_articles'").fetchone()
-            mapped = self.db.execute('SELECT account_id FROM wx_dx_articles WHERE url=? AND original_id=?',
-                (url, account['original_id'])).fetchone() if exists else None
-            if not mapped or mapped['account_id'] != account['wechat_account_id']:
-                account = None
+        if account and not self.has_list_evidence(url, account):
+            account = None
         if row["content_status"] in {"unverified", "pending_ocr", "deleted", "out_of_window"} or not account or not p["body"].strip() or not p["title"]:
             return
         source = account["display_name"] + "（微信公众号）"
         self.db.execute("INSERT OR IGNORE INTO jobs(url,source,kind,depth,position,status) VALUES(?,?, 'article',0,0,'已完成')", (url, source))
-        if raw is None:
-            raw = self.db.execute("SELECT html FROM wx_versions WHERE doc_id=? ORDER BY version DESC LIMIT 1", (did,)).fetchone()[0]
-        self.db.execute("INSERT INTO pages VALUES(?,?,?,?) ON CONFLICT(url) DO UPDATE SET retrieved=excluded.retrieved,sha256=excluded.sha256,html=excluded.html", (url, time.time(), digest(raw), raw))
+        if raw is not None:
+            sha = digest(raw)
+        else:
+            prior = self.db.execute("SELECT raw_hash FROM wx_versions WHERE doc_id=? ORDER BY version DESC LIMIT 1", (did,)).fetchone()
+            sha = prior[0] if prior else ""
+        # 只存正文一份：pages 仅为 documents 外键占位，不重复存HTML；原始哈希保留可审计。
+        self.db.execute("INSERT INTO pages VALUES(?,?,?,?) ON CONFLICT(url) DO UPDATE SET retrieved=excluded.retrieved,sha256=excluded.sha256,html=excluded.html", (url, time.time(), sha, b''))
         self.db.execute("INSERT INTO documents(url,title,published,body,source) VALUES(?,?,?,?,?)", (url, p["title"], p["published"], p["body"], source))
         self.db.execute("INSERT INTO fulltext VALUES(?,?,?)", (url, p["title"], p["body"]))
         for link in p.get("links", []):
@@ -250,7 +269,7 @@ class Repository:
                 meta = json.dumps(p, ensure_ascii=False)
                 version = self.db.execute("SELECT MAX(version)+1 FROM wx_versions WHERE doc_id=?", (row["doc_id"],)).fetchone()[0]
                 if row["content_status"] != "deleted":
-                    self.db.execute("INSERT INTO wx_versions VALUES(?,?,?,?,?,?,?)", (row["doc_id"], version, time.time(), digest(raw), digest(b"deleted"), raw, meta))
+                    self.db.execute("INSERT INTO wx_versions VALUES(?,?,?,?,?,?,?)", (row["doc_id"], version, time.time(), digest(raw), digest(b"deleted"), b'', meta))
                 self.db.execute("UPDATE wx_articles SET content_status='deleted',metadata=?,checked=? WHERE doc_id=?", (meta, time.time(), row["doc_id"]))
                 self._project(row["doc_id"])
             self.db.execute("UPDATE wx_jobs SET status='deleted',detail='明确删除提示' WHERE url=?", (normalize_url(url),))

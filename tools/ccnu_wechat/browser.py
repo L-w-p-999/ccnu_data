@@ -78,14 +78,11 @@ def collect_url(repo, url, output, *, profile=None, headless=False, verify_wait_
                 repo.save_asset(did,asset_url,data,image['mime'])
     output.mkdir(parents=True, exist_ok=True)
     article = parse_article(raw, resolved)
-    text_path = output / (did + '.txt')
-    html_path = output / (did + '.html')
-    html_path.write_bytes(raw)
-    text_path.write_text(article['title']+'\n公众号：'+article['account_name']+'\n日期：'+article['published']+'\n原文：'+url+'\n\n'+article['body']+'\n',encoding='utf-8')
+    # 正文只存数据库一份；磁盘仅保留轻量元数据JSON，不再写HTML/TXT副本。
     row = repo.db.execute('SELECT content_status FROM wx_articles WHERE doc_id=?',(did,)).fetchone()
     saved = repo.db.execute('SELECT COUNT(*) FROM wx_assets WHERE doc_id=? AND data IS NOT NULL',(did,)).fetchone()[0]
     result = {'status':'ok','acquisition':'online_browser','html_source':result.get('html_source','rendered_dom'),'doc_id':did,'url':url,'title':article['title'],
               'account':article['account_name'],'published':article['published'],'body_chars':len(article['body']),
-              'content_status':row['content_status'],'images_saved':saved,'text_path':str(text_path),'html_path':str(html_path)}
+              'content_status':row['content_status'],'images_saved':saved}
     (output/(did+'.json')).write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     return result

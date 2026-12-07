@@ -376,3 +376,15 @@ class MinGapConfigTests(unittest.TestCase):
                 'registry_path':None,'output_dir':str(root/'out'),'names_path':str(names),
                 'min_gap_seconds':0.1}),encoding='utf-8')
             self.assertEqual(ccnu_wechat_datax.main(['fetch','--config',str(config),'--dry-run']),2)
+
+class ProxyParseTests(unittest.TestCase):
+    def test_proxy_formats_and_rejections(self):
+        from ccnu_wechat_datax import parse_proxy
+        self.assertEqual(parse_proxy('http://user:pass@1.2.3.4:8080'),
+                         {'server':'http://1.2.3.4:8080','username':'user','password':'pass'})
+        self.assertEqual(parse_proxy('http://1.2.3.4'), {'server':'http://1.2.3.4:80'})
+        with self.assertRaises(ValueError):
+            parse_proxy('socks5://u:p@h:1080')
+        with self.assertRaises(ValueError):
+            parse_proxy('not-a-proxy')
+        self.assertIsNone(parse_proxy(''))

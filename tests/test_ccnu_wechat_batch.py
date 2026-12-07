@@ -581,3 +581,21 @@ class ExplicitResumeTests(unittest.TestCase):
         self.assertGreaterEqual(rows[1]['started'] - rows[0]['started'], 3.49)
         with self.assertRaises(ValueError):
             fetch_batch(self.repo, self.root/'articles', limit=1, min_gap_seconds=0.1, session_factory=session)
+
+    def test_proxy_is_passed_to_browser_session(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        captured = {}
+        class Sess:
+            def __init__(self, **kw):
+                captured.update(kw)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+            def fetch(self, url):
+                return response(url)
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=1, session_factory=Sess,
+                                 proxy={'server':'http://1.2.3.4:8080','username':'u','password':'p'})
+        self.assertEqual(result['succeeded'], 1)
+        self.assertEqual(captured.get('proxy'), {'server':'http://1.2.3.4:8080','username':'u','password':'p'})

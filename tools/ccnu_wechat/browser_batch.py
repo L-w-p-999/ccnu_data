@@ -159,7 +159,7 @@ class BrowserSession:
 def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verify_wait_seconds=0, account_ids=None, resume=False, retry_failed=False,
                 session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False,
-                article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=5):
+                article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=3.5, proxy=None):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -220,7 +220,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
     consecutive_verifications = 0
     with session_factory(profile=profile, headless=headless, verify_wait_seconds=verify_wait_seconds,
                               viewport=viewport, blink_automation_off=blink_automation_off,
-                              article_timeout_seconds=article_timeout_seconds) as session:
+                              article_timeout_seconds=article_timeout_seconds, proxy=proxy) as session:
         for job in jobs:
             if repo.store.is_paused(HOST):
                 stats['failed'] += 1
@@ -344,7 +344,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           verification_retries=2, verification_cooldown_seconds=1800,
                           restart_cap_per_hour=6, rotate_profile_on_restart=True,
                           max_article_attempts=3, shard=None, viewport=None, blink_automation_off=False,
-                          article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=5,
+                          article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=3.5, proxy=None,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
 
@@ -393,7 +393,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 blink_automation_off=blink_automation_off,
                                 article_timeout_seconds=article_timeout_seconds,
                                 max_verification_skips=max_verification_skips,
-                                min_gap_seconds=min_gap_seconds)
+                                min_gap_seconds=min_gap_seconds, proxy=proxy)
             auto_resume = False
             retry_failed = False
             broken = False

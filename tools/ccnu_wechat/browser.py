@@ -35,7 +35,7 @@ def run_browser(*, url, profile, headless=False, verify_wait_seconds=0, keep_ver
 
 def collect_url(repo, url, output, *, profile=None, headless=False, verify_wait_seconds=0,
                 allow_history=False, keep_verification_open=False, proxy=None, runner=None,
-                min_gap_seconds=5):
+                min_gap_seconds=3.5):
     url = normalize_url(url)
     output = Path(output)
     profile = Path(profile or output / 'browser-profile')

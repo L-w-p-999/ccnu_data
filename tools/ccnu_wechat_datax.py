@@ -21,6 +21,23 @@ ROOT=Path(__file__).resolve().parents[1]
 VIEWPORT_VARIANTS = ((1200, 900), (1280, 800), (1366, 768), (1440, 900), (1536, 864))
 
 
+def parse_proxy(value):
+    """解析 --proxy 参数：http(s)://[user:pass@]host[:port]。凭据只留在进程内，不落盘。"""
+    from urllib.parse import urlsplit
+    if not isinstance(value, str) or not value.strip():
+        return None
+    u = urlsplit(value.strip())
+    if u.scheme not in ('http', 'https') or not u.hostname:
+        raise ValueError('--proxy 须为 http(s)://[user:pass@]host[:port]')
+    server = f"{u.scheme}://{u.hostname}:{u.port or (80 if u.scheme == 'http' else 443)}"
+    result = {'server': server}
+    if u.username:
+        result['username'] = u.username
+    if u.password is not None:
+        result['password'] = u.password
+    return result
+
+
 def child_account_ids():
     raw = os.environ.get('CCNU_ACCOUNT_IDS', '')
     return json.loads(raw) if raw else None
@@ -34,7 +51,8 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   shard=shard, viewport=viewport, blink_automation_off=args.blink_off or cfg['blink_automation_off'],
                   article_timeout_seconds=cfg['article_timeout_seconds'],
                   max_verification_skips=cfg['max_verification_skips'],
-                  min_gap_seconds=cfg['min_gap_seconds'])
+                  min_gap_seconds=cfg['min_gap_seconds'],
+                  proxy=getattr(args, 'proxy', None))
     if args.auto_restart or cfg['auto_restart']:
         from ccnu_wechat.browser_batch import fetch_batch_resilient
         return fetch_batch_resilient(repo, cfg['output_dir']/'browser_articles', **kwargs,
@@ -107,7 +125,7 @@ def load_settings(path):
               'headless':False,'verify_wait_seconds':0,'auto_restart':False,'max_crash_restarts':5,
               'crash_cooldown_seconds':60,'verification_retries':2,'verification_cooldown_seconds':1800,
               'restart_cap_per_hour':6,'blink_automation_off':False,'max_article_attempts':3,
-              'article_timeout_seconds':0,'max_verification_skips':0,'min_gap_seconds':5}
+              'article_timeout_seconds':0,'max_verification_skips':0,'min_gap_seconds':3.5}
     defaults.update(raw)
     for k in ('db_path','accounts_path','registry_path','output_dir','names_path','pipeline_config'):
         if defaults[k]:
@@ -198,6 +216,7 @@ def _parallel_fetch(cfg,args,names,workers,by_account=False):
         if args.min_gap is not None:base+=['--min-gap',str(args.min_gap)]
         if args.max_verification_skips is not None:base+=['--max-verification-skips',str(args.max_verification_skips)]
         if args.article_timeout is not None:base+=['--article-timeout',str(args.article_timeout)]
+        if getattr(args,'proxy_raw',None):base+=['--proxy',args.proxy_raw]
         procs=[]
         profile_root=cfg['db_path'].parent
         for index,item in enumerate(plan):
@@ -250,6 +269,7 @@ def main(argv=None):
     parser.add_argument('--min-gap',type=float,help='覆盖全局最小请求间隔秒数（默认5；用户显式要求时可低于5）')
     parser.add_argument('--max-verification-skips',type=int,help='连续验证页跳过上限；达到后持久停批（用户要求跑到底时可调高）')
     parser.add_argument('--article-timeout',type=int,help='覆盖单篇取正文超时秒数（默认取配置，如8）')
+    parser.add_argument('--proxy',help='出口代理 http(s)://[user:pass@]host[:port]；凭据仅留在本进程，不落盘')
     parser.add_argument('--workers',type=int,default=1,help='并行分片工作进程数；>1时每个子进程一个独立无头/有头浏览器与profile')
     parser.add_argument('--workers-by-account',action='store_true',help='按公众号并行：每个公众号一个浏览器进程（最多8个，忽略--workers）')
     parser.add_argument('--shard',help='内部参数：子进程分片 总数/下标（不抢采集锁）')
@@ -270,6 +290,8 @@ def main(argv=None):
         if args.min_gap is not None:cfg['min_gap_seconds']=args.min_gap
         if args.max_verification_skips is not None:cfg['max_verification_skips']=args.max_verification_skips
         if args.article_timeout is not None:cfg['article_timeout_seconds']=args.article_timeout
+        args.proxy_raw = args.proxy
+        args.proxy = parse_proxy(args.proxy)
         if not 1<=args.workers<=8:raise ValueError('--workers必须在1—8之间')
         if args.dry_run:
             print(json.dumps({'dry_run':True,'accounts':len(names),'db_path':str(cfg['db_path']),'output_dir':str(cfg['output_dir']),
@@ -282,7 +304,8 @@ def main(argv=None):
                 'verify_wait_seconds':cfg['verify_wait_seconds'],
                 'article_timeout_seconds':cfg['article_timeout_seconds'],
                 'max_verification_skips':cfg['max_verification_skips'],
-                'min_gap_seconds':cfg['min_gap_seconds']},ensure_ascii=False,indent=2));return 0
+                'min_gap_seconds':cfg['min_gap_seconds'],
+                'proxy_configured':bool(args.proxy)},ensure_ascii=False,indent=2));return 0
         shard=None
         if args.shard:shard=tuple(int(v) for v in args.shard.split('/',1))
         viewport=None

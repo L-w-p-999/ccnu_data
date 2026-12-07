@@ -33,7 +33,8 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   resume=args.resume_browser, retry_failed=args.retry_failed, account_ids=account_ids,
                   shard=shard, viewport=viewport, blink_automation_off=args.blink_off or cfg['blink_automation_off'],
                   article_timeout_seconds=cfg['article_timeout_seconds'],
-                  max_verification_skips=cfg['max_verification_skips'])
+                  max_verification_skips=cfg['max_verification_skips'],
+                  min_gap_seconds=cfg['min_gap_seconds'])
     if args.auto_restart or cfg['auto_restart']:
         from ccnu_wechat.browser_batch import fetch_batch_resilient
         return fetch_batch_resilient(repo, cfg['output_dir']/'browser_articles', **kwargs,
@@ -106,7 +107,7 @@ def load_settings(path):
               'headless':False,'verify_wait_seconds':0,'auto_restart':False,'max_crash_restarts':5,
               'crash_cooldown_seconds':60,'verification_retries':2,'verification_cooldown_seconds':1800,
               'restart_cap_per_hour':6,'blink_automation_off':False,'max_article_attempts':3,
-              'article_timeout_seconds':0,'max_verification_skips':0}
+              'article_timeout_seconds':0,'max_verification_skips':0,'min_gap_seconds':5}
     defaults.update(raw)
     for k in ('db_path','accounts_path','registry_path','output_dir','names_path','pipeline_config'):
         if defaults[k]:
@@ -116,6 +117,7 @@ def load_settings(path):
     if defaults['api_interval']<1:raise ValueError('DataX请求间隔至少1秒')
     if isinstance(defaults['article_timeout_seconds'],bool) or not isinstance(defaults['article_timeout_seconds'],int) or not 0<=defaults['article_timeout_seconds']<=300:raise ValueError('article_timeout_seconds必须为0—300秒')
     if isinstance(defaults['max_verification_skips'],bool) or not isinstance(defaults['max_verification_skips'],int) or defaults['max_verification_skips']<0:raise ValueError('max_verification_skips必须为非负整数')
+    if isinstance(defaults['min_gap_seconds'],bool) or not isinstance(defaults['min_gap_seconds'],(int,float)) or not 0.5<=defaults['min_gap_seconds']<=60:raise ValueError('min_gap_seconds必须为0.5—60秒')
     if not defaults['tabs'] or set(defaults['tabs'])-set(TABS):raise ValueError('非法tabs')
     return defaults
 
@@ -193,6 +195,9 @@ def _parallel_fetch(cfg,args,names,workers,by_account=False):
         if args.blink_off or cfg['blink_automation_off']:base.append('--blink-off')
         if args.verify_wait is not None:base+=['--verify-wait',str(args.verify_wait)]
         if args.browser_limit is not None:base+=['--browser-limit',str(args.browser_limit)]
+        if args.min_gap is not None:base+=['--min-gap',str(args.min_gap)]
+        if args.max_verification_skips is not None:base+=['--max-verification-skips',str(args.max_verification_skips)]
+        if args.article_timeout is not None:base+=['--article-timeout',str(args.article_timeout)]
         procs=[]
         profile_root=cfg['db_path'].parent
         for index,item in enumerate(plan):
@@ -242,6 +247,9 @@ def main(argv=None):
     parser.add_argument('--headless',action='store_true',help='无头Chrome对照实验（不能推断与有界面等价）')
     parser.add_argument('--blink-off',action='store_true',help='去除navigator.webdriver自动化标记（仅用户要求的对照实验）')
     parser.add_argument('--verify-wait',type=int,help='覆盖配置验证窗口秒数（无头建议0）')
+    parser.add_argument('--min-gap',type=float,help='覆盖全局最小请求间隔秒数（默认5；用户显式要求时可低于5）')
+    parser.add_argument('--max-verification-skips',type=int,help='连续验证页跳过上限；达到后持久停批（用户要求跑到底时可调高）')
+    parser.add_argument('--article-timeout',type=int,help='覆盖单篇取正文超时秒数（默认取配置，如8）')
     parser.add_argument('--workers',type=int,default=1,help='并行分片工作进程数；>1时每个子进程一个独立无头/有头浏览器与profile')
     parser.add_argument('--workers-by-account',action='store_true',help='按公众号并行：每个公众号一个浏览器进程（最多8个，忽略--workers）')
     parser.add_argument('--shard',help='内部参数：子进程分片 总数/下标（不抢采集锁）')
@@ -259,6 +267,9 @@ def main(argv=None):
         for field,arg in [('max_calls',args.max_calls),('max_spend',args.max_spend),('browser_limit',args.browser_limit)]:
             if arg is not None:cfg[field]=arg
         if args.verify_wait is not None:cfg['verify_wait_seconds']=args.verify_wait
+        if args.min_gap is not None:cfg['min_gap_seconds']=args.min_gap
+        if args.max_verification_skips is not None:cfg['max_verification_skips']=args.max_verification_skips
+        if args.article_timeout is not None:cfg['article_timeout_seconds']=args.article_timeout
         if not 1<=args.workers<=8:raise ValueError('--workers必须在1—8之间')
         if args.dry_run:
             print(json.dumps({'dry_run':True,'accounts':len(names),'db_path':str(cfg['db_path']),'output_dir':str(cfg['output_dir']),
@@ -270,7 +281,8 @@ def main(argv=None):
                 'blink_off':args.blink_off or cfg['blink_automation_off'],
                 'verify_wait_seconds':cfg['verify_wait_seconds'],
                 'article_timeout_seconds':cfg['article_timeout_seconds'],
-                'max_verification_skips':cfg['max_verification_skips']},ensure_ascii=False,indent=2));return 0
+                'max_verification_skips':cfg['max_verification_skips'],
+                'min_gap_seconds':cfg['min_gap_seconds']},ensure_ascii=False,indent=2));return 0
         shard=None
         if args.shard:shard=tuple(int(v) for v in args.shard.split('/',1))
         viewport=None

@@ -34,13 +34,17 @@ def run_browser(*, url, profile, headless=False, verify_wait_seconds=0, keep_ver
 
 
 def collect_url(repo, url, output, *, profile=None, headless=False, verify_wait_seconds=0,
-                allow_history=False, keep_verification_open=False, proxy=None, runner=None):
+                allow_history=False, keep_verification_open=False, proxy=None, runner=None,
+                min_gap_seconds=5):
     url = normalize_url(url)
     output = Path(output)
     profile = Path(profile or output / 'browser-profile')
     repo.enqueue(url, 'explicit online browser', force=True)
     # 显式浏览器阅读独立于站点BFS/robots；仍按文章串行节流，并记录原始结果。
-    stamp = repo.store.record_request(HOST, url, min_gap=5)
+    # 全局最小间隔可通过配置降低（用户显式要求时），所有并行窗口共享同一预约时间轴。
+    if isinstance(min_gap_seconds, bool) or not isinstance(min_gap_seconds, (int, float)) or not 0.5 <= min_gap_seconds <= 60:
+        raise ValueError('min_gap_seconds必须为0.5—60秒')
+    stamp = repo.store.record_request(HOST, url, min_gap=min_gap_seconds)
     delay = repo.store.last_request(HOST) - time.time()
     if delay > 0:
         time.sleep(delay)

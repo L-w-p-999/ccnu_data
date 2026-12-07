@@ -159,7 +159,7 @@ class BrowserSession:
 def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verify_wait_seconds=0, account_ids=None, resume=False, retry_failed=False,
                 session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False,
-                article_timeout_seconds=0, max_verification_skips=0):
+                article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=5):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -174,6 +174,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
         raise ValueError('article_timeout_seconds必须为0—300秒')
     if isinstance(max_verification_skips, bool) or not isinstance(max_verification_skips, int) or max_verification_skips < 0:
         raise ValueError('max_verification_skips必须为非负整数')
+    if isinstance(min_gap_seconds, bool) or not isinstance(min_gap_seconds, (int, float)) or not 0.5 <= min_gap_seconds <= 60:
+        raise ValueError('min_gap_seconds必须为0.5—60秒')
     output = Path(output)
     scope, where = _scope(account_ids, shard)
     params = scope or []
@@ -244,7 +246,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 return result
             try:
                 result = collect_url(repo, url, output, profile=profile, headless=headless,
-                    verify_wait_seconds=verify_wait_seconds, allow_history=True, runner=runner)
+                    verify_wait_seconds=verify_wait_seconds, allow_history=True, runner=runner,
+                    min_gap_seconds=min_gap_seconds)
             except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 with repo.db:
                     repo.db.execute("UPDATE wx_jobs SET status='failed',detail=? WHERE url=?", (str(exc), url))
@@ -341,7 +344,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           verification_retries=2, verification_cooldown_seconds=1800,
                           restart_cap_per_hour=6, rotate_profile_on_restart=True,
                           max_article_attempts=3, shard=None, viewport=None, blink_automation_off=False,
-                          article_timeout_seconds=0, max_verification_skips=0,
+                          article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=5,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
 
@@ -389,7 +392,8 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 session_factory=session_factory, shard=shard, viewport=viewport,
                                 blink_automation_off=blink_automation_off,
                                 article_timeout_seconds=article_timeout_seconds,
-                                max_verification_skips=max_verification_skips)
+                                max_verification_skips=max_verification_skips,
+                                min_gap_seconds=min_gap_seconds)
             auto_resume = False
             retry_failed = False
             broken = False

@@ -568,3 +568,16 @@ class ExplicitResumeTests(unittest.TestCase):
         session=self.factory({URL1:response(URL1)})
         result=fetch_batch(self.repo,self.root/'out',retry_failed=True,account_ids=['WXA-ONE'],session_factory=session)
         self.assertEqual(result['succeeded'],1);self.assertEqual(session.seen,[URL1])
+
+    def test_min_gap_seconds_is_configurable_and_validated(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        self.repo.enqueue(URL2, 'API', 'WXA-ONE')
+        session = self.factory({URL1: response(URL1), URL2: response(URL2, mid='200')})
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=2, min_gap_seconds=3.5,
+                                 session_factory=session)
+        self.assertEqual(result['succeeded'], 2)
+        rows = self.store.rows("SELECT started FROM requests WHERE host='mp.weixin.qq.com' ORDER BY started")
+        self.assertGreaterEqual(rows[1]['started'] - rows[0]['started'], 3.49)
+        with self.assertRaises(ValueError):
+            fetch_batch(self.repo, self.root/'articles', limit=1, min_gap_seconds=0.1, session_factory=session)

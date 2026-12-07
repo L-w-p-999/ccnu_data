@@ -365,3 +365,14 @@ class ShardStartupTests(unittest.TestCase):
                  patch('ccnu_wechat_datax.run_fetch',return_value={'status':'ok'}) as fetch:
                 self.assertEqual(ccnu_wechat_datax._run_one(cfg,types.SimpleNamespace(command='fetch'),[],shard=(1,0)),0)
             self.assertEqual(fetch.call_args.args[3],['WXA-a'])
+
+class MinGapConfigTests(unittest.TestCase):
+    def test_min_gap_below_floor_is_rejected_before_any_work(self):
+        import ccnu_wechat_datax
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);names=root/'names.txt';names.write_text('学校发布\n',encoding='utf-8')
+            config=root/'config.json'
+            config.write_text(json.dumps({'db_path':str(root/'pilot.sqlite3'),'accounts_path':None,
+                'registry_path':None,'output_dir':str(root/'out'),'names_path':str(names),
+                'min_gap_seconds':0.1}),encoding='utf-8')
+            self.assertEqual(ccnu_wechat_datax.main(['fetch','--config',str(config),'--dry-run']),2)

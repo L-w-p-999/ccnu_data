@@ -422,6 +422,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
     current_profile = base_profile
     current_proxy = proxy
     rotations = 0
+    verify_rotations = 0
     auto_resume = False
     while True:
         try:
@@ -450,7 +451,6 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
         if outcome == 'rotate':
             reason = stats.get('stop_reason')
             rotations += 1
-            aggregate['verification_rotations'] = rotations
             cooldown = crash_cooldown_seconds if reason == 'browser_error_rotate' else verification_cooldown_seconds
             aggregate['sleep_seconds'] += cooldown
             restarts.append(clock())
@@ -472,7 +472,10 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                         current_proxy = candidate
                         aggregate['proxy_rotations'] = aggregate.get('proxy_rotations', 0) + 1
             else:
-                current_proxy = rotated_proxy(current_proxy, proxy_provider, rotations)
+                # 验证轮换单独计数：第一次只换 profile，第二次才换 IP（不被错误轮换打乱奇偶）。
+                verify_rotations += 1
+                aggregate['verification_rotations'] = verify_rotations
+                current_proxy = rotated_proxy(current_proxy, proxy_provider, verify_rotations)
             continue
         if outcome == 'paused':
             reason = _pause_reason(repo)

@@ -638,3 +638,45 @@ class ExplicitResumeTests(unittest.TestCase):
                                  verification_rotate=True, session_factory=self.factory(replies))
         self.assertEqual(result['status'], 'rotate')
         self.assertEqual(self.store.rows('SELECT * FROM host_pauses'), [])
+
+    def test_five_consecutive_browser_errors_request_ip_rotation(self):
+        urls = [f'https://mp.weixin.qq.com/s/e{i}' for i in range(5)]
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        replies = {u: {'status': 'browser_error', 'url': u, 'detail': 'net::ERR_TUNNEL_CONNECTION_FAILED'} for u in urls}
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=10, error_rotate=True,
+                                 max_consecutive_errors=5, session_factory=self.factory(replies))
+        self.assertEqual(result['status'], 'rotate')
+        self.assertEqual(result['stop_reason'], 'browser_error_rotate')
+        self.assertEqual(self.store.rows('SELECT * FROM host_pauses'), [])
+
+    def test_error_rotation_switches_proxy_and_retries_failed(self):
+        instances = []
+        class Sess:
+            calls = 0
+            def __init__(self, proxy=None, **kw):
+                self.proxy = proxy
+                instances.append(proxy)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+            def fetch(self, url):
+                Sess.calls += 1
+                if Sess.calls <= 5:
+                    return {'status': 'browser_error', 'url': url, 'detail': 'net::ERR_TUNNEL_CONNECTION_FAILED'}
+                return response(url)
+        urls = [f'https://mp.weixin.qq.com/s/x{i}' for i in range(5)]
+        for i, u in enumerate(urls):
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=10, profile=self.root/'p',
+                session_factory=Sess, error_rotate=True, max_consecutive_errors=5,
+                proxy={'server': 'http://old:1'}, proxy_provider=lambda: {'server': 'http://new:1'},
+                crash_cooldown_seconds=0, sleep_fn=lambda *_: None)
+        self.assertEqual(result['status'], 'ok')
+        self.assertGreaterEqual(len(instances), 2)
+        self.assertEqual(instances[0], {'server': 'http://old:1'})
+        self.assertEqual(instances[-1], {'server': 'http://new:1'})
+        self.assertEqual(result['error_rotations'], 1)

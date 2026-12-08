@@ -161,7 +161,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verify_wait_seconds=0, account_ids=None, resume=False, retry_failed=False,
                 session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False,
                 article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=3.5, proxy=None,
-                verification_rotate=False):
+                verification_rotate=False, error_rotate=False, max_consecutive_errors=5):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -220,6 +220,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 (url, original['status'], original.get('http_status'), raw, hashlib.sha256(raw).hexdigest(), time.time()))
         return raw
     consecutive_verifications = 0
+    consecutive_errors = 0
     with session_factory(profile=profile, headless=headless, verify_wait_seconds=verify_wait_seconds,
                               viewport=viewport, blink_automation_off=blink_automation_off,
                               article_timeout_seconds=article_timeout_seconds, proxy=proxy) as session:
@@ -256,6 +257,17 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 stats['failed'] += 1
                 stats['results'].append({'url': url, 'status': 'failed', 'detail': str(exc)})
                 stats['status'] = 'incomplete'
+                break
+            if result.get('status') == 'browser_error':
+                consecutive_errors += 1
+            else:
+                consecutive_errors = 0
+            if consecutive_errors >= max_consecutive_errors and error_rotate:
+                # 连续浏览器错误通常是代理隧道失效：立即要求换 IP，而不是继续空转。
+                stats['failed'] += 1
+                stats['results'].append(result)
+                stats['status'] = 'rotate'
+                stats['stop_reason'] = 'browser_error_rotate'
                 break
             if result['status'] != 'needs_verification':
                 consecutive_verifications = 0
@@ -362,6 +374,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           max_article_attempts=3, shard=None, viewport=None, blink_automation_off=False,
                           article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=3.5, proxy=None,
                           verification_rotate=False, proxy_provider=None,
+                          error_rotate=False, max_consecutive_errors=5,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
 
@@ -420,7 +433,8 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 article_timeout_seconds=article_timeout_seconds,
                                 max_verification_skips=max_verification_skips,
                                 min_gap_seconds=min_gap_seconds, proxy=current_proxy,
-                                verification_rotate=verification_rotate)
+                                verification_rotate=verification_rotate,
+                                error_rotate=error_rotate, max_consecutive_errors=max_consecutive_errors)
             auto_resume = False
             retry_failed = False
             broken = False
@@ -434,19 +448,31 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
         if outcome == 'ok':
             break
         if outcome == 'rotate':
+            reason = stats.get('stop_reason')
             rotations += 1
             aggregate['verification_rotations'] = rotations
-            aggregate['sleep_seconds'] += verification_cooldown_seconds
+            cooldown = crash_cooldown_seconds if reason == 'browser_error_rotate' else verification_cooldown_seconds
+            aggregate['sleep_seconds'] += cooldown
             restarts.append(clock())
             aggregate['restarts'] = len(restarts)
             if cap_exceeded():
                 aggregate.update(status='stopped', stop_reason='restart_cap')
                 break
-            sleep_fn(verification_cooldown_seconds)
+            sleep_fn(cooldown)
             auto_resume = True
             if rotate_profile_on_restart:
                 current_profile = rotate_from(current_profile)
-            current_proxy = rotated_proxy(current_proxy, proxy_provider, rotations)
+            if reason == 'browser_error_rotate':
+                # 连续 5 次浏览器错误：立即提取新 IP，并把失败的 5 条重新入队。
+                retry_failed = True
+                aggregate['error_rotations'] = aggregate.get('error_rotations', 0) + 1
+                if proxy_provider is not None:
+                    candidate = proxy_provider()
+                    if candidate:
+                        current_proxy = candidate
+                        aggregate['proxy_rotations'] = aggregate.get('proxy_rotations', 0) + 1
+            else:
+                current_proxy = rotated_proxy(current_proxy, proxy_provider, rotations)
             continue
         if outcome == 'paused':
             reason = _pause_reason(repo)

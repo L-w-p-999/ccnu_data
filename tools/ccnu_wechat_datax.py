@@ -69,7 +69,7 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   max_verification_skips=cfg['max_verification_skips'],
                   min_gap_seconds=cfg['min_gap_seconds'],
                   proxy=getattr(args, 'proxy', None),
-                  verification_rotate=True)
+                  verification_rotate=True, error_rotate=True)
     if args.auto_restart or cfg['auto_restart']:
         from ccnu_wechat.browser_batch import fetch_batch_resilient
         return fetch_batch_resilient(repo, cfg['output_dir']/'browser_articles', **kwargs,

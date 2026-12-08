@@ -69,7 +69,9 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   max_verification_skips=cfg['max_verification_skips'],
                   min_gap_seconds=cfg['min_gap_seconds'],
                   proxy=getattr(args, 'proxy', None),
-                  verification_rotate=True, error_rotate=True)
+                  verification_rotate=True, error_rotate=True,
+                  verification_window=cfg.get('verification_window', 10),
+                  verification_window_max=cfg.get('verification_window_max', 5))
     if args.auto_restart or cfg['auto_restart']:
         from ccnu_wechat.browser_batch import fetch_batch_resilient
         return fetch_batch_resilient(repo, cfg['output_dir']/'browser_articles', **kwargs,
@@ -143,7 +145,8 @@ def load_settings(path):
               'headless':False,'verify_wait_seconds':0,'auto_restart':False,'max_crash_restarts':5,
               'crash_cooldown_seconds':60,'verification_retries':2,'verification_cooldown_seconds':1800,
               'restart_cap_per_hour':6,'blink_automation_off':False,'max_article_attempts':3,
-              'article_timeout_seconds':0,'max_verification_skips':0,'min_gap_seconds':3.5}
+              'article_timeout_seconds':0,'max_verification_skips':0,'min_gap_seconds':3.5,
+              'verification_window':10,'verification_window_max':5}
     defaults.update(raw)
     for k in ('db_path','accounts_path','registry_path','output_dir','names_path','pipeline_config'):
         if defaults[k]:

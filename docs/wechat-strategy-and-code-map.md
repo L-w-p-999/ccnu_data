@@ -11,7 +11,8 @@
 
 | 场景 | 动作 | 冷却 | 换 IP |
 |---|---|---|---|
-| 连续 10 次验证页（每个 worker 独立计数） | 关浏览器、销毁 profile、重建 | 60 秒 | 第 1 次不换；第 2 次换（此后每 2 次换一次） |
+| **最近 10 次请求里验证页超过 5 次** | 关浏览器、销毁 profile、重建、失败项重试 | 60 秒 | **立即换** |
+| 连续 10 次验证页（兜底规则） | 关浏览器、销毁 profile、重建 | 60 秒 | 第 1 次不换；第 2 次换（此后每 2 次换一次） |
 | 连续 5 次浏览器错误（如 `ERR_TUNNEL_CONNECTION_FAILED`） | 关浏览器、销毁 profile、重建、失败项重新入队 | 60 秒 | **立即换** |
 | `rate_limited` / `needs_login` | 写全局 `host_pauses`，全部停批 | — | 留人工 |
 | 单篇超时（默认 20 秒） | 标 `timeout`，下一篇 | — | — |
@@ -28,7 +29,10 @@ fetch_batch() 逐篇循环
  ├─ collect_url() 预约请求槽（按 bucket）→ 浏览器取正文
  │    ├─ ok                → 入库，继续
  │    ├─ needs_verification → 连续验证+1；≤10 继续下一篇
- │    │                       >10 且 verification_rotate → 返回 rotate/verification_rotate
+ │    │                       最近 10 次中验证 >5 且 verification_rotate
+ │    │                         → 返回 rotate/verification_window_rotate
+ │    │                       连续 >10 且 verification_rotate
+ │    │                         → 返回 rotate/verification_rotate
  │    ├─ browser_error      → 连续错误+1；≥5 且 error_rotate → 返回 rotate/browser_error_rotate
  │    ├─ timeout           → 标 timeout，继续
  │    └─ rate_limited/needs_login → 写 host_pauses，返回 paused
@@ -68,7 +72,8 @@ fetch_batch() 逐篇循环
 |---|---|---|
 | `min_gap_seconds` | 3.5 | 每个出口 IP 的最小请求间隔 |
 | `verify_wait_seconds` | 5 | 验证页等待秒数，超时切下一篇 |
-| `max_verification_skips` | 10 | 连续验证达到此值触发轮换 |
+| `verification_window` / `verification_window_max` | 10 / 5 | 最近 10 次请求中验证 >5 次 → 立即换 IP |
+| `max_verification_skips` | 10 | 连续验证兜底阈值（窗口规则通常先触发） |
 | `verification_cooldown_seconds` | 60 | 验证轮换冷却 |
 | `verification_retries` | 1000 | 轮换次数上限（实际由 restart_cap 约束） |
 | `crash_cooldown_seconds` | 60 | 浏览器错误轮换冷却 |

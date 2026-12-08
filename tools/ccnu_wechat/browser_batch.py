@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
+from collections import deque
 import tempfile
 import threading
 import time
@@ -161,7 +162,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verify_wait_seconds=0, account_ids=None, resume=False, retry_failed=False,
                 session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False,
                 article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=3.5, proxy=None,
-                verification_rotate=False, error_rotate=False, max_consecutive_errors=5):
+                verification_rotate=False, error_rotate=False, max_consecutive_errors=5,
+                verification_window=10, verification_window_max=5):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -221,6 +223,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
         return raw
     consecutive_verifications = 0
     consecutive_errors = 0
+    recent = deque(maxlen=max(1, verification_window))
     with session_factory(profile=profile, headless=headless, verify_wait_seconds=verify_wait_seconds,
                               viewport=viewport, blink_automation_off=blink_automation_off,
                               article_timeout_seconds=article_timeout_seconds, proxy=proxy) as session:
@@ -268,6 +271,15 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 stats['results'].append(result)
                 stats['status'] = 'rotate'
                 stats['stop_reason'] = 'browser_error_rotate'
+                break
+            recent.append(1 if result.get('status') == 'needs_verification' else 0)
+            if (verification_rotate and len(recent) >= verification_window
+                    and sum(recent) > verification_window_max):
+                # 滑动窗口：最近 10 次里验证超过 5 次，立即换 IP（不必等连续 10 次）。
+                stats['failed'] += 1
+                stats['results'].append(result)
+                stats['status'] = 'rotate'
+                stats['stop_reason'] = 'verification_window_rotate'
                 break
             if result['status'] != 'needs_verification':
                 consecutive_verifications = 0
@@ -375,6 +387,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=3.5, proxy=None,
                           verification_rotate=False, proxy_provider=None,
                           error_rotate=False, max_consecutive_errors=5,
+                          verification_window=10, verification_window_max=5,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
 
@@ -435,7 +448,9 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 max_verification_skips=max_verification_skips,
                                 min_gap_seconds=min_gap_seconds, proxy=current_proxy,
                                 verification_rotate=verification_rotate,
-                                error_rotate=error_rotate, max_consecutive_errors=max_consecutive_errors)
+                                error_rotate=error_rotate, max_consecutive_errors=max_consecutive_errors,
+                                verification_window=verification_window,
+                                verification_window_max=verification_window_max)
             auto_resume = False
             retry_failed = False
             broken = False
@@ -462,10 +477,11 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
             auto_resume = True
             if rotate_profile_on_restart:
                 current_profile = rotate_from(current_profile)
-            if reason == 'browser_error_rotate':
-                # 连续 5 次浏览器错误：立即提取新 IP，并把失败的 5 条重新入队。
+            if reason in ('browser_error_rotate', 'verification_window_rotate'):
+                # 5 连浏览器错误 / 最近 10 次验证超过 5 次：立即提取新 IP，并重试失败项。
                 retry_failed = True
-                aggregate['error_rotations'] = aggregate.get('error_rotations', 0) + 1
+                key = 'error_rotations' if reason == 'browser_error_rotate' else 'window_rotations'
+                aggregate[key] = aggregate.get(key, 0) + 1
                 if proxy_provider is not None:
                     candidate = proxy_provider()
                     if candidate:

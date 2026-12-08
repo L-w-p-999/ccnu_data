@@ -698,3 +698,33 @@ class ExplicitResumeTests(unittest.TestCase):
                         proxy={'server': 'http://9.9.9.9:9'})
         row = self.store.rows("SELECT bucket FROM requests WHERE host='mp.weixin.qq.com'")[0]
         self.assertEqual(row['bucket'], 'http://9.9.9.9:9')
+
+    def test_verification_window_rotates_after_six_in_ten(self):
+        statuses = ['needs_verification'] * 6 + ['ok'] * 4
+        urls = [f'https://mp.weixin.qq.com/s/w{i}' for i in range(10)]
+        replies = {}
+        for i, (u, st) in enumerate(zip(urls, statuses)):
+            replies[u] = ({'status': 'needs_verification', 'url': u, 'http_status': 200}
+                          if st == 'needs_verification' else response(u, mid=str(i)))
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=20, verification_rotate=True,
+                                 max_verification_skips=10, verification_window=10,
+                                 verification_window_max=5, session_factory=self.factory(replies))
+        self.assertEqual(result['status'], 'rotate')
+        self.assertEqual(result['stop_reason'], 'verification_window_rotate')
+        self.assertEqual(self.store.rows('SELECT * FROM host_pauses'), [])
+
+    def test_verification_window_does_not_rotate_at_five_in_ten(self):
+        statuses = ['needs_verification'] * 5 + ['ok'] * 5
+        urls = [f'https://mp.weixin.qq.com/s/x{i}' for i in range(10)]
+        replies = {}
+        for i, (u, st) in enumerate(zip(urls, statuses)):
+            replies[u] = ({'status': 'needs_verification', 'url': u, 'http_status': 200}
+                          if st == 'needs_verification' else response(u, mid=str(100 + i)))
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=20, verification_rotate=True,
+                                 max_verification_skips=10, verification_window=10,
+                                 verification_window_max=5, session_factory=self.factory(replies))
+        self.assertNotEqual(result['status'], 'rotate')

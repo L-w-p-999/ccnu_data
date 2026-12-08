@@ -58,6 +58,16 @@ class Store:
                 SELECT url,title,published,body,source,parent_url FROM pdf_documents;
         """)
         self.db.executescript(ATTACHMENT_SCHEMA)
+        # 请求节流按出口分桶：不同代理 IP 各自 3.5 秒，互不排队。
+        columns = {row[1] for row in self.db.execute('PRAGMA table_info(requests)')}
+        if 'bucket' not in columns:
+            try:
+                with self.db:
+                    self.db.execute("ALTER TABLE requests ADD COLUMN bucket TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError as exc:
+                # 多进程同时启动时可能都被判定缺列，后到者忽略重复列错误。
+                if 'duplicate column' not in str(exc):
+                    raise
         # 兼容早期附件表。既有记录没有单独标题时继续使用原下载链接文字。
         if "title" not in {row[1] for row in self.db.execute("PRAGMA table_info(attachment_versions)")}:
             with self.db:
@@ -66,24 +76,28 @@ class Store:
     def close(self):
         self.db.close()
 
-    def last_request(self, host=None):
+    def last_request(self, host=None, bucket=None):
+        if host and bucket is not None:
+            return self.db.execute("SELECT COALESCE(MAX(started), 0) FROM requests WHERE host=? AND bucket=?",
+                                   (host, bucket)).fetchone()[0]
         if host:
             return self.db.execute("SELECT COALESCE(MAX(started), 0) FROM requests WHERE host=?", (host,)).fetchone()[0]
         return self.db.execute("SELECT COALESCE(MAX(started), 0) FROM requests").fetchone()[0]
 
-    def record_request(self, host, url, min_gap=0):
+    def record_request(self, host, url, min_gap=0, bucket=''):
         # min_gap>0 时在同一次 BEGIN IMMEDIATE 事务里预约未来时间槽：多进程并行下仍保持
         # 全局最小间隔成立（后到者读到最新预订时间再顺延），不存在读改写竞争窗口。
         if min_gap <= 0:
             with self.db:
-                return self.db.execute("INSERT INTO requests(host,url,started) VALUES(?,?,?)",
-                                       (host, url, time.time())).lastrowid
+                return self.db.execute("INSERT INTO requests(host,url,started,bucket) VALUES(?,?,?,?)",
+                                       (host, url, time.time(), bucket)).lastrowid
         try:
             self.db.execute('BEGIN IMMEDIATE')
-            last = self.db.execute("SELECT COALESCE(MAX(started), 0) FROM requests WHERE host=?", (host,)).fetchone()[0]
+            last = self.db.execute("SELECT COALESCE(MAX(started), 0) FROM requests WHERE host=? AND bucket=?",
+                                   (host, bucket)).fetchone()[0]
             reserved = max(time.time(), last + min_gap)
-            rowid = self.db.execute("INSERT INTO requests(host,url,started) VALUES(?,?,?)",
-                                    (host, url, reserved)).lastrowid
+            rowid = self.db.execute("INSERT INTO requests(host,url,started,bucket) VALUES(?,?,?,?)",
+                                    (host, url, reserved, bucket)).lastrowid
             self.db.commit()
             return rowid
         except BaseException:

@@ -680,3 +680,12 @@ class ExplicitResumeTests(unittest.TestCase):
         self.assertEqual(instances[0], {'server': 'http://old:1'})
         self.assertEqual(instances[-1], {'server': 'http://new:1'})
         self.assertEqual(result['error_rotations'], 1)
+
+    def test_request_reservation_is_per_proxy_bucket(self):
+        a = self.store.record_request('mp.weixin.qq.com', URL1, min_gap=3.5, bucket='http://1.1.1.1:1')
+        b = self.store.record_request('mp.weixin.qq.com', URL2, min_gap=3.5, bucket='http://2.2.2.2:2')
+        rows = {r['id']: r for r in self.store.rows("SELECT * FROM requests WHERE host='mp.weixin.qq.com'")}
+        self.assertLess(abs(rows[b]['started'] - rows[a]['started']), 1.0, '不同出口不应互相排队')
+        c = self.store.record_request('mp.weixin.qq.com', URL2, min_gap=3.5, bucket='http://1.1.1.1:1')
+        rows = {r['id']: r for r in self.store.rows("SELECT * FROM requests WHERE host='mp.weixin.qq.com'")}
+        self.assertGreaterEqual(rows[c]['started'] - rows[a]['started'], 3.49, '同一出口仍需 3.5 秒间隔')

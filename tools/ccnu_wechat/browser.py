@@ -44,8 +44,9 @@ def collect_url(repo, url, output, *, profile=None, headless=False, verify_wait_
     # 全局最小间隔可通过配置降低（用户显式要求时），所有并行窗口共享同一预约时间轴。
     if isinstance(min_gap_seconds, bool) or not isinstance(min_gap_seconds, (int, float)) or not 0.5 <= min_gap_seconds <= 60:
         raise ValueError('min_gap_seconds必须为0.5—60秒')
-    stamp = repo.store.record_request(HOST, url, min_gap=min_gap_seconds)
-    delay = repo.store.last_request(HOST) - time.time()
+    throttle_key = (proxy or {}).get('server') or 'direct'
+    stamp = repo.store.record_request(HOST, url, min_gap=min_gap_seconds, bucket=throttle_key)
+    delay = repo.store.last_request(HOST, bucket=throttle_key) - time.time()
     if delay > 0:
         time.sleep(delay)
     try:

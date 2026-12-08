@@ -390,3 +390,25 @@ class ProxyParseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_proxy('not-a-proxy')
         self.assertIsNone(parse_proxy(''))
+
+class RotationPolicyTests(unittest.TestCase):
+    def test_rotated_proxy_changes_only_on_second_round(self):
+        from ccnu_wechat.browser_batch import rotated_proxy
+        calls = []
+        def provider():
+            calls.append(1)
+            return {'server': 'http://new:1'}
+        current = {'server': 'http://old:1'}
+        self.assertEqual(rotated_proxy(current, provider, 1), current)
+        self.assertEqual(calls, [])
+        self.assertEqual(rotated_proxy(current, provider, 2), {'server': 'http://new:1'})
+        self.assertEqual(len(calls), 1)
+
+    def test_kdl_provider_parses_ip_and_auth(self):
+        from ccnu_wechat_datax import kdl_proxy_provider
+        provider = kdl_proxy_provider('http://api', 'u', 'p',
+            fetch=lambda url: b'{"code":0,"data":{"proxy_list":["1.2.3.4:88"]}}')
+        self.assertEqual(provider(), {'server': 'http://1.2.3.4:88', 'username': 'u', 'password': 'p'})
+        def boom(url):
+            raise RuntimeError('network')
+        self.assertIsNone(kdl_proxy_provider('http://api', 'u', 'p', fetch=boom)())

@@ -41,6 +41,19 @@ def parse_proxy(value):
     return result
 
 
+def kdl_proxy_provider(api_url, username, password, *, timeout=15, fetch=None):
+    """快代理 dps 提取回调：每调用一次取一个新 IP，失败返回 None（保持当前代理）。"""
+    def provider():
+        try:
+            raw = (fetch or (lambda url: __import__('urllib.request').request.urlopen(url, timeout=timeout).read()))(api_url)
+            payload = json.loads(raw)
+            ip = payload['data']['proxy_list'][0]
+        except Exception:
+            return None
+        return {'server': f'http://{ip}', 'username': username, 'password': password}
+    return provider
+
+
 def child_account_ids():
     raw = os.environ.get('CCNU_ACCOUNT_IDS', '')
     return json.loads(raw) if raw else None
@@ -55,10 +68,12 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   article_timeout_seconds=cfg['article_timeout_seconds'],
                   max_verification_skips=cfg['max_verification_skips'],
                   min_gap_seconds=cfg['min_gap_seconds'],
-                  proxy=getattr(args, 'proxy', None))
+                  proxy=getattr(args, 'proxy', None),
+                  verification_rotate=True)
     if args.auto_restart or cfg['auto_restart']:
         from ccnu_wechat.browser_batch import fetch_batch_resilient
         return fetch_batch_resilient(repo, cfg['output_dir']/'browser_articles', **kwargs,
+                                     proxy_provider=getattr(args, 'proxy_provider', None),
                                      max_crash_restarts=cfg['max_crash_restarts'],
                                      crash_cooldown_seconds=cfg['crash_cooldown_seconds'],
                                      verification_retries=cfg['verification_retries'],
@@ -220,6 +235,8 @@ def _parallel_fetch(cfg,args,names,workers,by_account=False):
         if args.max_verification_skips is not None:base+=['--max-verification-skips',str(args.max_verification_skips)]
         if args.article_timeout is not None:base+=['--article-timeout',str(args.article_timeout)]
         if getattr(args,'proxy_raw',None):base+=['--proxy',args.proxy_raw]
+        if getattr(args,'proxy_api',None):base+=['--proxy-api',args.proxy_api]
+        if getattr(args,'proxy_auth',None):base+=['--proxy-auth',args.proxy_auth]
         procs=[]
         profile_root=cfg['db_path'].parent
         for index,item in enumerate(plan):
@@ -273,6 +290,8 @@ def main(argv=None):
     parser.add_argument('--max-verification-skips',type=int,help='连续验证页跳过上限；达到后持久停批（用户要求跑到底时可调高）')
     parser.add_argument('--article-timeout',type=int,help='覆盖单篇取正文超时秒数（默认取配置，如8）')
     parser.add_argument('--proxy',help='出口代理 http(s)://[user:pass@]host[:port]；凭据仅留在本进程，不落盘')
+    parser.add_argument('--proxy-api',help='代理提取API：连续第二轮验证时调用它换新IP（如快代理 getdps）')
+    parser.add_argument('--proxy-auth',help='代理提取API返回IP的认证 user:pass')
     parser.add_argument('--workers',type=int,default=1,help='并行分片工作进程数；>1时每个子进程一个独立无头/有头浏览器与profile')
     parser.add_argument('--workers-by-account',action='store_true',help='按公众号并行：每个公众号一个浏览器进程（最多8个，忽略--workers）')
     parser.add_argument('--shard',help='内部参数：子进程分片 总数/下标（不抢采集锁）')
@@ -295,6 +314,15 @@ def main(argv=None):
         if args.article_timeout is not None:cfg['article_timeout_seconds']=args.article_timeout
         args.proxy_raw = args.proxy
         args.proxy = parse_proxy(args.proxy)
+        if args.proxy_api:
+            if not args.proxy_auth or ':' not in args.proxy_auth:
+                raise ValueError('--proxy-api 需要 --proxy-auth user:pass')
+            user, _, pwd = args.proxy_auth.partition(':')
+            args.proxy_provider = kdl_proxy_provider(args.proxy_api, user, pwd)
+            if args.proxy is None:
+                args.proxy = args.proxy_provider()
+        else:
+            args.proxy_provider = None
         if not 1<=args.workers<=8:raise ValueError('--workers必须在1—8之间')
         if args.dry_run:
             print(json.dumps({'dry_run':True,'accounts':len(names),'db_path':str(cfg['db_path']),'output_dir':str(cfg['output_dir']),
@@ -308,7 +336,7 @@ def main(argv=None):
                 'article_timeout_seconds':cfg['article_timeout_seconds'],
                 'max_verification_skips':cfg['max_verification_skips'],
                 'min_gap_seconds':cfg['min_gap_seconds'],
-                'proxy_configured':bool(args.proxy)},ensure_ascii=False,indent=2));return 0
+                'proxy_configured':bool(args.proxy),'proxy_api_configured':bool(args.proxy_api)},ensure_ascii=False,indent=2));return 0
         shard=None
         if args.shard:shard=tuple(int(v) for v in args.shard.split('/',1))
         viewport=None

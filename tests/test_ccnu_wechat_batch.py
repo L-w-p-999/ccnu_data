@@ -627,3 +627,14 @@ class ExplicitResumeTests(unittest.TestCase):
         with patch.object(Repository, '_project', side_effect=AssertionError('账号未变时不应重投影')):
             self.repo.sync_accounts([dict(ACCOUNT)])
         self.assertEqual(self.store.rows("SELECT status FROM wx_jobs WHERE url=?", (URL1,))[0]['status'], 'done')
+
+    def test_verification_rotate_reports_rotate_without_global_pause(self):
+        urls = [f'https://mp.weixin.qq.com/s/v{i}' for i in range(11)]
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        replies = {u: {'status': 'needs_verification', 'url': u, 'http_status': 200} for u in urls}
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=20, max_verification_skips=10,
+                                 verification_rotate=True, session_factory=self.factory(replies))
+        self.assertEqual(result['status'], 'rotate')
+        self.assertEqual(self.store.rows('SELECT * FROM host_pauses'), [])

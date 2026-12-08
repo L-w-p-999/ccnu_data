@@ -599,3 +599,23 @@ class ExplicitResumeTests(unittest.TestCase):
                                  proxy={'server':'http://1.2.3.4:8080','username':'u','password':'p'})
         self.assertEqual(result['succeeded'], 1)
         self.assertEqual(captured.get('proxy'), {'server':'http://1.2.3.4:8080','username':'u','password':'p'})
+
+    def test_rotation_removes_previous_restart_profile(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        base = self.root/'profile-base'
+        base.mkdir()
+        class Sess:
+            def __init__(self, profile=None, **kw):
+                Path(profile).mkdir(parents=True, exist_ok=True)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+            def fetch(self, url):
+                raise RuntimeError('worker died')
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch_resilient(self.repo, self.root/'articles', limit=1000, profile=base,
+                session_factory=Sess, max_crash_restarts=2, restart_cap_per_hour=10,
+                crash_cooldown_seconds=0, sleep_fn=lambda *_: None)
+        self.assertTrue(base.exists(), '基础 profile 不能被删')
+        self.assertFalse((self.root/'profile-base.restart1').exists(), '上一次 restart profile 应在换新时清理')

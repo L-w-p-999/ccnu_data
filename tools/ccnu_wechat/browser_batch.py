@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -378,6 +379,13 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                  'skipped': 0, 'restarts': 0, 'verification_retries_used': 0, 'sleep_seconds': 0,
                  'stop_reason': None}
     restarts = []
+    def rotate_from(previous):
+        """换新 profile 前删除上一个 restart 目录，避免长期运行累积几十 GB 缓存。"""
+        previous = Path(previous)
+        if (previous != base_profile and previous.parent == base_profile.parent
+                and previous.name.startswith(base_profile.name + '.restart')):
+            shutil.rmtree(previous, ignore_errors=True)
+        return base_profile.parent / (base_profile.name + f'.restart{len(restarts)}')
     def cap_exceeded():
         return len([t for t in restarts if clock() - t <= 3600]) >= restart_cap_per_hour
     crash_left = max_crash_restarts
@@ -425,7 +433,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
             sleep_fn(verification_cooldown_seconds)
             auto_resume = True
             if rotate_profile_on_restart:
-                current_profile = base_profile.parent / (base_profile.name + f'.restart{len(restarts)}')
+                current_profile = rotate_from(current_profile)
             continue
         failed_now = [r['url'] for r in stats.get('results', []) if r.get('status') == 'failed']
         if not broken and not failed_now:
@@ -465,7 +473,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
         aggregate['sleep_seconds'] += crash_cooldown_seconds
         sleep_fn(crash_cooldown_seconds)
         if rotate_profile_on_restart:
-            current_profile = base_profile.parent / (base_profile.name + f'.restart{len(restarts)}')
+            current_profile = rotate_from(current_profile)
     aggregate['remaining'] = len(pending())
     aggregate['unresolved'] = unresolved()
     if aggregate['unresolved'] and aggregate['status'] == 'ok':

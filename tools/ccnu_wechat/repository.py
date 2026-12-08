@@ -15,6 +15,7 @@ from .source_policy import eligible
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS wx_accounts(account_id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS wx_sync_state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS wx_jobs(url TEXT PRIMARY KEY, evidence TEXT NOT NULL, expected_account TEXT NOT NULL DEFAULT '',
  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS wx_articles(doc_id TEXT PRIMARY KEY, url TEXT UNIQUE NOT NULL, identity TEXT UNIQUE NOT NULL,
@@ -62,6 +63,17 @@ class Repository:
         ids = [a["wechat_account_id"] for a in accounts]
         if len(ids) != len(set(ids)):
             raise ValueError("公众号 ID 重复")
+        # 账号元数据与列表证据都没变时跳过 DELETE/逐篇重投影：全库重投影会让启动锁库数分钟。
+        evidence = []
+        for table in ("wx_dx_articles", "wx_url_import_articles"):
+            exists = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+            evidence.append(self.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if exists else None)
+        signature = hashlib.sha256(json.dumps(
+            {"accounts": sorted((a["wechat_account_id"], a) for a in accounts), "evidence": evidence},
+            ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        stored = self.db.execute("SELECT value FROM wx_sync_state WHERE key='accounts_signature'").fetchone()
+        if stored and stored[0] == signature:
+            return
         with self.db:
             self.db.execute("DELETE FROM wx_accounts")
             for a in accounts:
@@ -84,6 +96,7 @@ class Repository:
                     self.db.execute("UPDATE wx_articles SET account_id=?,metadata=?,content_status=? WHERE doc_id=?",
                         (p["account_id"], json.dumps(p, ensure_ascii=False), p["content_status"], row["doc_id"]))
                 self._project(row["doc_id"])
+            self.db.execute("INSERT OR REPLACE INTO wx_sync_state VALUES('accounts_signature',?)", (signature,))
 
     def enqueue(self, url, evidence, expected_account="", *, force=False):
         url = normalize_url(url)

@@ -619,3 +619,11 @@ class ExplicitResumeTests(unittest.TestCase):
                 crash_cooldown_seconds=0, sleep_fn=lambda *_: None)
         self.assertTrue(base.exists(), '基础 profile 不能被删')
         self.assertFalse((self.root/'profile-base.restart1').exists(), '上一次 restart profile 应在换新时清理')
+
+    def test_sync_accounts_skips_reprojection_when_metadata_unchanged(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch(self.repo, self.root/'articles', limit=1, session_factory=self.factory({URL1: response(URL1)}))
+        with patch.object(Repository, '_project', side_effect=AssertionError('账号未变时不应重投影')):
+            self.repo.sync_accounts([dict(ACCOUNT)])
+        self.assertEqual(self.store.rows("SELECT status FROM wx_jobs WHERE url=?", (URL1,))[0]['status'], 'done')

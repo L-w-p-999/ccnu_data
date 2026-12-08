@@ -689,3 +689,12 @@ class ExplicitResumeTests(unittest.TestCase):
         c = self.store.record_request('mp.weixin.qq.com', URL2, min_gap=3.5, bucket='http://1.1.1.1:1')
         rows = {r['id']: r for r in self.store.rows("SELECT * FROM requests WHERE host='mp.weixin.qq.com'")}
         self.assertGreaterEqual(rows[c]['started'] - rows[a]['started'], 3.49, '同一出口仍需 3.5 秒间隔')
+
+    def test_request_bucket_uses_proxy_server(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch(self.repo, self.root/'articles', limit=1,
+                        session_factory=self.factory({URL1: response(URL1)}),
+                        proxy={'server': 'http://9.9.9.9:9'})
+        row = self.store.rows("SELECT bucket FROM requests WHERE host='mp.weixin.qq.com'")[0]
+        self.assertEqual(row['bucket'], 'http://9.9.9.9:9')

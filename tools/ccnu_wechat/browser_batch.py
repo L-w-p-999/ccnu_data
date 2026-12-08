@@ -250,7 +250,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
             try:
                 result = collect_url(repo, url, output, profile=profile, headless=headless,
                     verify_wait_seconds=verify_wait_seconds, allow_history=True, runner=runner,
-                    min_gap_seconds=min_gap_seconds)
+                    proxy=proxy, min_gap_seconds=min_gap_seconds)
             except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 with repo.db:
                     repo.db.execute("UPDATE wx_jobs SET status='failed',detail=? WHERE url=?", (str(exc), url))

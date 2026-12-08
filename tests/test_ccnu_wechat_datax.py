@@ -383,8 +383,10 @@ class ProxyParseTests(unittest.TestCase):
         self.assertEqual(parse_proxy('http://user:pass@1.2.3.4:8080'),
                          {'server':'http://1.2.3.4:8080','username':'user','password':'pass'})
         self.assertEqual(parse_proxy('http://1.2.3.4'), {'server':'http://1.2.3.4:80'})
-        with self.assertRaises(ValueError):
-            parse_proxy('socks5://u:p@h:1080')
+        self.assertEqual(parse_proxy('socks5h://127.0.0.1:1080'), {'server':'socks5://127.0.0.1:1080'})
+        self.assertEqual(parse_proxy('socks5://127.0.0.1'), {'server':'socks5://127.0.0.1:1080'})
+        self.assertEqual(parse_proxy('socks5://u:p@h:1080'),
+                         {'server':'socks5://h:1080','username':'u','password':'p'})
         with self.assertRaises(ValueError):
             parse_proxy('not-a-proxy')
         self.assertIsNone(parse_proxy(''))

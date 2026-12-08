@@ -27,9 +27,12 @@ def parse_proxy(value):
     if not isinstance(value, str) or not value.strip():
         return None
     u = urlsplit(value.strip())
-    if u.scheme not in ('http', 'https') or not u.hostname:
-        raise ValueError('--proxy 须为 http(s)://[user:pass@]host[:port]')
-    server = f"{u.scheme}://{u.hostname}:{u.port or (80 if u.scheme == 'http' else 443)}"
+    if u.scheme not in ('http', 'https', 'socks5', 'socks5h') or not u.hostname:
+        raise ValueError('--proxy 须为 http(s):// 或 socks5(h)://[user:pass@]host[:port]')
+    # Chromium 只接受 socks5://（本身即远端解析域名）；socks5h 统一映射过去。
+    scheme = 'socks5' if u.scheme == 'socks5h' else u.scheme
+    default_port = {'http': 80, 'https': 443, 'socks5': 1080}[scheme]
+    server = f"{scheme}://{u.hostname}:{u.port or default_port}"
     result = {'server': server}
     if u.username:
         result['username'] = u.username

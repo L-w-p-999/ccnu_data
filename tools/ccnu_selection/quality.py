@@ -453,6 +453,35 @@ def _title_echo_only(title: str, raw_body: str, cleaned: str, source: str) -> bo
     return len(rem) < 10
 
 
+_SHORT_NOTICE_FACT = re.compile(
+    r"(?:周[一二三四五六日天]|[0-9]{1,2}月[0-9]{1,2}[日号]|[0-9]{1,2}[:：][0-9]{2}|"
+    r"[0-9]{1,2}[点时]|今天|明天|即日起).{0,14}(?:闭馆|停课|停水|停电|恢复|开放|开始|截止|举行)|"
+    r"(?:改至|调整至|改到|延期至|截止至|地点[:：]|时间[:：])[^。；，、]{2,}|"
+    r"(?:咨询电话|值班电话|联系电话|电话)[:：]?(?:0[0-9]{2,3}[-－]?)?[0-9]{7,11}"
+)
+
+
+def _has_short_notice_fact(title: str, body: str, source: str, attachment_names: list[str]) -> bool:
+    """识别短正文中新出现的时间、地点、服务状态或电话，排除标题和附件名本身。"""
+    heading = compact(base_title(title, source))
+    text = compact(body)
+    if heading:
+        text = text.replace(heading, "")
+    for name in attachment_names:
+        if name := compact(name):
+            text = text.replace(name, "")
+            stem = _ATT_EXT.sub("", name)
+            if stem:
+                text = text.replace(stem, "")
+    # 独立事实必须来自正文，不能用字数或页面发布时间代替语义证据。
+    return any(match.group().rstrip("。") not in heading for match in _SHORT_NOTICE_FACT.finditer(text))
+
+
+def is_individual_publicity(title: str, body: str = "") -> bool:
+    """复用名单类内容的权限判定，也供仅有父页元数据的文档使用。"""
+    return bool(_INDIVIDUAL_TITLE.search(title) or _INDIVIDUAL_BODY_HEADERS.search(body[:1200]))
+
+
 def _collect_html_signals(db: sqlite3.Connection, urls: list[str]) -> dict[str, dict]:
     """仅对少量疑似低质/空壳网址查存档 HTML，确认是否存在图片、视频、内嵌 PDF 或表格。"""
     signals: dict[str, dict] = {}
@@ -479,6 +508,14 @@ def load_db_context(database: Path, rows: list[dict]) -> dict[str, dict]:
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        archived_articles = set()
+        if {"jobs", "documents"} <= tables:
+            # 归档补入的网页可以参与初筛，但同文时优先保留已有正文页的稳定 ID。
+            archived_articles = {r[0] for r in db.execute("""
+                SELECT j.url FROM jobs j WHERE j.kind = 'article'
+                AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.url = j.url)
+            """)}
         att_links: dict[str, list[dict]] = defaultdict(list)
         for r in db.execute("SELECT parent_url, url, name, status FROM attachment_links ORDER BY parent_url, url"):
             att_links[r["parent_url"]].append(dict(r))
@@ -508,7 +545,7 @@ def load_db_context(database: Path, rows: list[dict]) -> dict[str, dict]:
         url = row["url"]
         links = att_links.get(url, [])
         sig = html_signals.get(url)
-        if not links and not sig:
+        if not links and not sig and url not in archived_articles:
             continue
         readable = 0
         needs_ocr = 0
@@ -531,9 +568,12 @@ def load_db_context(database: Path, rows: list[dict]) -> dict[str, dict]:
             "att_needs_ocr": needs_ocr,
             "att_missing": missing,
             "att_names": names[:12],
+            "att_urls": sorted({lk["url"] for lk in links}),
         }
         if sig:
             entry.update(sig)
+        if url in archived_articles:
+            entry["archived_article"] = True
         context[url] = entry
     return context
 
@@ -560,6 +600,7 @@ def _canonical_rank(item: dict) -> tuple:
     host = urlsplit(item["url"]).hostname or ""
     flags = set(item["quality_flags"])
     return (
+        item["_archived_article"],
         "GENERIC_OR_BAD_TITLE" in flags,
         "DATE_MISSING_OR_SUSPECT" in flags,
         "BOILERPLATE_IN_BODY" in flags,
@@ -591,7 +632,7 @@ def _quality_flags(row: dict, stats: dict, att_total: int, as_of: str) -> list[s
         flags.append("REFERS_TO_ATTACHMENT")
     if stats["cleaned_chars"] < 60:
         flags.append("SHORT_BODY_REVIEW")
-    if _INDIVIDUAL_TITLE.search(title) or _INDIVIDUAL_BODY_HEADERS.search(body[:1200]):
+    if is_individual_publicity(title, body):
         flags.append("INDIVIDUAL_PUBLICITY")
     return sorted(flags)
 
@@ -622,6 +663,7 @@ def assess_quality(
         cleaned, stats = clean_body(title, body, source)
         cleaned_chars = stats["cleaned_chars"]
         flags = _quality_flags(row, stats, att_total, as_of)
+        short_fact = cleaned_chars < 60 and _has_short_notice_fact(title, cleaned, source, att_names)
 
         decision = ""
         reason_codes: list[str] = []
@@ -673,14 +715,14 @@ def assess_quality(
                     decision = DROP_ATTACHMENT_STUB
                     reason_codes = ["PDF_VIEWER_FALLBACK_ONLY"]
                     reason = "正文仅为在线 PDF 阅读器回退提示，实质内容在内嵌 PDF"
-                elif has_att_carrier and att_res < 25 and not (html_table and att_res >= 10):
+                elif has_att_carrier and att_res < 25 and not short_fact and not (html_table and att_res >= 10):
                     decision = DROP_ATTACHMENT_STUB
                     reason_codes = ["ATTACHMENT_WRAPPER_ONLY"]
                     if att_readable > 0 and att_missing == 0 and att_needs_ocr == 0:
                         reason = f"附件承载壳（无独立正文），关联 {att_total} 份附件已可读"
                     else:
                         reason = f"附件承载壳（无独立正文），关联 {att_total} 份附件（可读 {att_readable} / 缺原件 {att_missing} / 待OCR {att_needs_ocr}）"
-                elif not has_att_carrier and has_att_hint and att_res < 18 and cleaned_chars < 150 and not (html_table and att_res >= 10):
+                elif not has_att_carrier and has_att_hint and att_res < 18 and cleaned_chars < 150 and not short_fact and not (html_table and att_res >= 10):
                     decision = DROP_ATTACHMENT_STUB
                     reason_codes = ["ATTACHMENT_STUB_TEXT_ONLY"]
                     reason = "正文仅为附件名或“详见附件”占位提示，无独立正文"
@@ -704,7 +746,7 @@ def assess_quality(
         if not decision and cleaned_chars < 300:
             credit_res, credit_hits = _media_credit_residual(title, cleaned, source)
             is_title_echo = _title_echo_only(title, body, cleaned, source)
-            if cleaned_chars < 15 and not (html_table and cleaned_chars > 0):
+            if cleaned_chars < 15 and not short_fact and not (html_table and cleaned_chars > 0):
                 if html_imgs > 0 or html_video or _VIDEO_POINTER.search(title + "\n" + body):
                     decision = DROP_MEDIA_STUB
                     reason_codes = ["IMAGE_OR_VIDEO_ONLY_SHELL"]
@@ -721,7 +763,7 @@ def assess_quality(
                 decision = DROP_MEDIA_STUB
                 reason_codes = ["PHOTO_CREDIT_OR_GALLERY_ONLY"]
                 reason = "正文仅含摄影/美编/文字/审核等署名或极短图注，无实质正文"
-            elif is_title_echo and att_total == 0 and not (html_table and cleaned_chars > 0):
+            elif is_title_echo and att_total == 0 and not short_fact and not (html_table and cleaned_chars > 0):
                 decision = DROP_INVALID_SHELL
                 reason_codes = ["TITLE_ECHO_ONLY"]
                 reason = "正文仅重复标题，未提供额外正文信息"
@@ -765,7 +807,8 @@ def assess_quality(
             "target_urls": target_urls,
             "_cleaned_key": stats["cleaned_key"],
             "_title_key": stats["ct_base"],
-            "_att_sig": "|".join(sorted(att_names)),
+            "_att_sig": "|".join(sorted(ctx.get("att_urls", att_names))),
+            "_archived_article": ctx.get("archived_article", False),
         })
 
     # 7. 对通过初筛的保留页做“去壳后精确正文去重”（区分差异化附件与超短文）
@@ -776,8 +819,10 @@ def assess_quality(
         ck = item["_cleaned_key"]
         if len(ck) < 20:
             continue
-        if len(ck) < 40:
-            sig_str = f"S|{item['_title_key']}|{ck}|{item['_att_sig']}"
+        if len(ck) < 40 or item["att_total"]:
+            # 短文或带附件的网页不能仅按正文合并，日期、栏目站点或下载地址不同都保留原通知。
+            identity = (urlsplit(item["url"]).hostname, item["_title_key"], item["published"])
+            sig_str = f"S|{identity}|{ck}|{item['_att_sig']}"
         else:
             sig_str = f"L|{ck}|{item['_att_sig']}"
         digest = hashlib.sha256(sig_str.encode("utf-8")).digest()
@@ -798,6 +843,7 @@ def assess_quality(
         del item["_cleaned_key"]
         del item["_title_key"]
         del item["_att_sig"]
+        del item["_archived_article"]
 
     return decisions
 

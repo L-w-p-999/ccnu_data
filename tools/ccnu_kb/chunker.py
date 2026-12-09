@@ -145,6 +145,9 @@ def chunk_document(
     overlap_chars: int = 80,
 ) -> Iterator[dict]:
     """将单篇文档按结构边界切成带上下文头的 chunks，保留精确字符偏移与路由字段。"""
+    # 溯源父页只参与关系跳转，即使将来有提示正文也不会被切块索引。
+    if not doc.get("retrieval_enabled", True):
+        return
     body = doc.get("body_clean") or ""
     if not body.strip():
         return

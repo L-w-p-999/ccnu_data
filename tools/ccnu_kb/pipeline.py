@@ -229,6 +229,9 @@ def _load_m1_docs(m1_dir: Path, pool: str) -> list[dict]:
     with gzip.open(m1_dir / "documents.jsonl.gz", "rt", encoding="utf-8") as handle:
         for line in handle:
             d = json.loads(line)
+            # 仅用于溯源的网页随交付主表导出，无需请求 M2 模型。
+            if not d.get("retrieval_enabled", True):
+                continue
             if pool == "all" or (pool == "non_publicity" and d["knowledge_pool"] != "publicity") or d["knowledge_pool"] == pool:
                 target.append(d)
     return target
@@ -509,7 +512,7 @@ def run_pipeline(
                 snap_manifest, _ = snapshots.read_snapshot(snap_dir)
             else:
                 print(f"[Pipeline:Snapshot] 正在从 {cfg.db_path} 冻结网页快照...", flush=True)
-                snap_manifest = snapshots.freeze(cfg.db_path, snap_dir)
+                snap_manifest = snapshots.freeze(cfg.db_path, snap_dir, include_archived_articles=True)
         stages["snapshot"] = {
             "done": True,
             "dir": str(snap_dir),

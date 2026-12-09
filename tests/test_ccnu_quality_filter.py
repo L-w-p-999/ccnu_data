@@ -19,6 +19,29 @@ def _doc(url, title, body, *, source="测试单位", published="2026-11-20"):
 
 
 class QualityFilterTests(unittest.TestCase):
+    def test_archive_recovery_keeps_existing_duplicate_representative(self):
+        body = "教务处公布期末考试工作安排。各教学单位负责提前协调考场、监考人员与学生通知，具体时间以学校排考结果为准。"
+        existing = _doc("https://edu.ccnu.edu.cn/info/1001/1001.htm", "期末考试安排", body)
+        recovered = _doc("https://edu.ccnu.edu.cn/info/1001/1.htm", "期末考试安排", body)
+        result = quality.assess_quality([existing, recovered], {recovered["url"]: {"archived_article": True}})
+        self.assertIn(result[0]["decision"], quality.KEPT_STATUSES)
+        self.assertEqual(existing["url"], result[1]["canonical_url"])
+
+    def test_short_facts_are_searchable_but_attachment_names_and_shells_are_filtered(self):
+        origin = "https://lib.ccnu.edu.cn/info/1001/"
+        rows = [
+            _doc(origin + "1001.htm", "图书馆开放安排", "图书馆本周五闭馆。"),
+            _doc(origin + "1002.htm", "活动改期通知", "改至周五。详见附件。"),
+            _doc(origin + "1003.htm", "材料下载通知", "详见附件。"),
+            _doc(origin + "1004.htm", "活动改期通知", "改至周五.pdf"),
+        ]
+        context = {row["url"]: {"att_total": 1, "att_names": ["改至周五.pdf"] if idx == 3 else ["材料.pdf"]}
+                   for idx, row in enumerate(rows) if idx}
+        decisions = quality.assess_quality(rows, context, as_of="2026-11-26")
+        self.assertEqual([quality.KEEP_NEEDS_CLEANUP, quality.KEEP_NEEDS_CLEANUP,
+                          quality.DROP_ATTACHMENT_STUB, quality.DROP_ATTACHMENT_STUB],
+                         [item["decision"] for item in decisions])
+
     def test_drops_all_confirmed_low_quality_categories(self):
         rows = [
             _doc("https://career.ccnu.edu.cn/news/view/aid/1/tag/tzgg", "出国留学需要注意哪些事项",

@@ -11,6 +11,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ccnu_kb import relations
+
 VALID_POOLS = ("core", "academic", "news_archive", "publicity")
 VALID_VISIBILITIES = ("public", "public_isolated", "project")
 
@@ -109,6 +111,11 @@ def verify_delivery(
     enriched_docs = 0
     empty_title = 0
     empty_body = 0
+    reference_parents: set[str] = set()
+    webpages: dict[str, str] = {}
+    attachment_parents: dict[str, tuple[str, str, str]] = {}
+    reverse_links: dict[str, set[str]] = defaultdict(set)
+    verify_relations = manifest.get("attachment_relations_version") == 1
 
     with gzip.open(delivery_dir / "documents.jsonl.gz", "rt", encoding="utf-8") as handle:
         for line in handle:
@@ -120,6 +127,21 @@ def verify_delivery(
             if did in doc_ids:
                 errors.append(f"存在重复 doc_id：{did}")
             doc_ids.add(did)
+            searchable = doc.get("retrieval_enabled", True)
+            if searchable is False:
+                reference_parents.add(did)
+                if doc.get("doc_type") == "attachment" or not doc.get("url"):
+                    errors.append(f"溯源父页 {did} 缺少网址或文档类型非法")
+            elif searchable is not True:
+                errors.append(f"文档 {did} 的 retrieval_enabled 必须为布尔值")
+            if verify_relations:
+                if doc.get("doc_type") == "attachment":
+                    attachment_parents[did] = (doc.get("parent_doc_id") or "", doc.get("parent_url") or "", doc.get("quality_decision", ""))
+                else:
+                    webpages[did] = doc.get("url") or ""
+                    for link in doc.get("attachments", []):
+                        if aid := link.get("attachment_doc_id"):
+                            reverse_links[aid].add(did)
             vis = doc.get("visibility", "")
             if vis not in VALID_VISIBILITIES:
                 errors.append(f"文档 {did} 存在非法 visibility：{vis}")
@@ -130,11 +152,11 @@ def verify_delivery(
             pool_counts[pool] += 1
             src = doc.get("summary_source", "")
             summary_sources[src] += 1
-            if src.startswith("llm:") or src.startswith("ollama:"):
+            if searchable and (src.startswith("llm:") or src.startswith("ollama:")):
                 enriched_docs += 1
             if not (doc.get("title_normalized") or doc.get("title_clean") or "").strip():
                 empty_title += 1
-            if not (doc.get("body_clean") or "").strip():
+            if searchable and not (doc.get("body_clean") or "").strip():
                 empty_body += 1
 
     expected_docs = int((manifest.get("totals") or {}).get("documents") or 0)
@@ -145,7 +167,15 @@ def verify_delivery(
     if empty_body:
         errors.append(f"存在 {empty_body} 篇空正文文档")
 
-    coverage_pct = round(100.0 * enriched_docs / len(doc_ids), 3) if doc_ids else 0.0
+    searchable_count = len(doc_ids) - len(reference_parents)
+    coverage_pct = round(100.0 * enriched_docs / searchable_count, 3) if searchable_count else 0.0
+    relation_counts = relations.count_relation_issues(webpages, attachment_parents, reverse_links)
+    if relation_counts["unresolved"]:
+        warnings.append(f"有 {relation_counts['unresolved']} 份附件缺少可核实父页，已标记 orphan_parent")
+    for field, description in (("missing", "缺少父 ID"), ("invalid_parent", "父 ID 或父 URL 无效"),
+                               ("invalid_backlink", "反向附件链接不匹配")):
+        if relation_counts[field]:
+            errors.append(f"附件关系验收发现 {relation_counts[field]} 处{description}")
     if min_m2_coverage_pct > 0 and coverage_pct < min_m2_coverage_pct:
         warnings.append(f"M2 精加工覆盖率 {coverage_pct}% 低于目标阈值 {min_m2_coverage_pct}%")
 
@@ -157,6 +187,8 @@ def verify_delivery(
     vis_mismatch = 0
     missing_header = 0
     chunks_with_tags = 0
+    reference_chunks = 0
+    mismatched_parent_chunks = 0
 
     with gzip.open(delivery_dir / "chunks.jsonl.gz", "rt", encoding="utf-8") as handle:
         for line in handle:
@@ -167,6 +199,9 @@ def verify_delivery(
                 orphan_chunks += 1
             elif ch.get("visibility") != doc_visibility.get(did):
                 vis_mismatch += 1
+            reference_chunks += did in reference_parents
+            if did in attachment_parents and ch.get("parent_doc_id") != attachment_parents[did][0]:
+                mismatched_parent_chunks += 1
             tlen = len(ch.get("text") or "")
             if tlen > max_text_len:
                 max_text_len = tlen
@@ -182,6 +217,10 @@ def verify_delivery(
         errors.append(f"切块计数与 kb_manifest.json 不一致：实际 {chunk_count} != 清单 {expected_chunks}")
     if orphan_chunks:
         errors.append(f"存在 {orphan_chunks} 个孤儿切块（doc_id 不在 documents.jsonl.gz 中）")
+    if reference_chunks:
+        errors.append(f"存在 {reference_chunks} 个不应进入检索的溯源父页切块")
+    if mismatched_parent_chunks:
+        errors.append(f"存在 {mismatched_parent_chunks} 个切块的 parent_doc_id 与附件主表不一致")
     if vis_mismatch:
         errors.append(f"存在 {vis_mismatch} 个切块 visibility 与父文档不一致")
     if oversize_chunks:
@@ -195,6 +234,8 @@ def verify_delivery(
         "delivery_dir": str(delivery_dir.resolve()),
         "checksum_files_verified": checksum_checked,
         "documents_count": len(doc_ids),
+        "reference_parents": len(reference_parents),
+        "attachment_relations": relation_counts,
         "enriched_docs": enriched_docs,
         "m2_coverage_pct": coverage_pct,
         "summary_sources": dict(summary_sources),
@@ -272,6 +313,8 @@ def generate_golden_benchmark(
         for line in handle:
             d = json.loads(line)
             docs_by_id[d["doc_id"]] = d
+            if not d.get("retrieval_enabled", True):
+                continue
             pool = d.get("knowledge_pool", "")
             dt = d.get("doc_type_refined") or d.get("doc_type")
             if pool == "core" and dt in ("policy", "guide", "contact") and len(d.get("body_clean") or "") >= 40:
@@ -602,6 +645,7 @@ def render_handoff_contract(manifest: dict, verify_report: dict, bench_summary: 
 ### 2. 文档主表与关系图谱（消费 `documents.jsonl.gz`）
 - 主键：`doc_id`（网页 `DOC-...` / 附件 `ATT-...`），增量同步指纹：`content_hash`。
 - 附件双向跳转：主通知通过 `attachments[]` 下钻子附件；附件通过 `parent_doc_id` / `parent_title` 回溯父通知。
+- `retrieval_enabled=false` 的父页保留标题、原网址和附件关系，支持主键读取和关系跳转。默认只从切块召回；若直接索引文档，须排除这类父页。关系跳转仍按目标文档的 `visibility` 授权。
 - 版本链跳转：通过 `series_id` 与 `latest_in_series_doc_id` 直接定位最新生效版本。
 - 跨池复核参考：`pool_review_suggestion`（模型标记的疑似跨池页，按需供重排或运营复核）。
 
@@ -687,6 +731,8 @@ def render_pipeline_audit_report(
     with gzip.open(delivery_dir / "documents.jsonl.gz", "rt", encoding="utf-8") as handle:
         for line in handle:
             doc = json.loads(line)
+            if not doc.get("retrieval_enabled", True):
+                continue
             pool = doc["knowledge_pool"]
             pool_total[pool] += 1
             src = doc.get("summary_source", "")
@@ -730,7 +776,7 @@ def render_pipeline_audit_report(
         "| 指标项 | 数值 | 说明 |",
         "| :--- | ---: | :--- |",
         f"| 统一文档总数 | **{totals.get('documents', 0):,}** | 合并分页网页 {totals.get('webpages', 0):,} + 可读附件 {totals.get('attachments', 0):,} |",
-        f"| M2 成功精加工文档 | **{enr_docs:,}** (**{enr_docs / total_docs * 100:.3f}%**) | 未精加工仅 {len(unenriched_rows)} 篇（保留 M1 正文与规则摘要） |",
+        f"| M2 成功精加工文档 | **{enr_docs:,}** (**{enr_docs / total_docs * 100:.3f}%**) | {len(unenriched_rows)} 篇可检索文档使用规则摘要，另有 {verify_report.get('reference_parents', 0):,} 篇仅用于溯源的父页 |",
         f"| 共享缓存构成（Batch / 实时 / 人工 / 去重复用） | {fresh_batch:,} / {fresh_rt:,} / {curated:,} / {cloned:,} | 跨版本自动增量复用，零重复扣费 |",
         f"| 上下文切块总数 | **{verify_report.get('chunks_count', 0):,}** | 其中 {verify_report.get('chunks_with_tags', 0):,} 块注入非空 `topic_tags` |",
         f"| 覆盖官网主机 / 版本链 | **{totals.get('hosts', 0)}** / **{totals.get('version_series', 0):,}** | 跨年/多批次政策自动串联最新版本 |",

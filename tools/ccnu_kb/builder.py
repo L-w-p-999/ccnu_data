@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ccnu_kb import attachment_rescue, catalog, chunker, classifier, cleaner
+from ccnu_kb import attachment_rescue, catalog, chunker, classifier, cleaner, relations
 from ccnu_selection import quality as q
 from ccnu_topics import snapshot as snapshots
 
@@ -76,6 +76,7 @@ def _load_sqlite_m1_data(
 
     # 收集需要读 HTML 做标题或日期修复的网页 URL
     html_needed: set[str] = set()
+    kept_urls = {row["url"] for row in kept_rows}
     for row in kept_rows:
         d = decisions_by_url.get(row["url"], {})
         flags = set(d.get("quality_flags", ()))
@@ -97,8 +98,6 @@ def _load_sqlite_m1_data(
                 continue
             readable_attachments.append(item)
             att_by_pair[(item["parent_url"], item["url"])] = item
-            if item["parent_url"] not in decisions_by_url:
-                html_needed.add(item["parent_url"])
 
         # 1b. 合并补救解析/OCR 缓存中新增可读附件（只读 SQLite，绝不改主库）
         if rescued_cache_path is not None and rescued_cache_path.exists():
@@ -125,8 +124,6 @@ def _load_sqlite_m1_data(
                         item["parse_detail"] = f"rescued:{rec.get('method', '')}"
                         readable_attachments.append(item)
                         att_by_pair[key] = item
-                        if item["parent_url"] not in decisions_by_url:
-                            html_needed.add(item["parent_url"])
 
         for r in db.execute(
             "SELECT url, parent_url, title, published, body, source, sha256 FROM pdf_documents ORDER BY parent_url, url"
@@ -152,6 +149,9 @@ def _load_sqlite_m1_data(
             }
             readable_attachments.append(item)
             att_by_pair[key] = item
+
+        # 所有来源一致回读被初筛排除的父页，包括从老库迁入的内嵌 PDF。
+        html_needed.update(parent for parent, _ in att_by_pair if parent and parent not in kept_urls)
 
         # 2. 读取 attachment_links 建立父网页的完整附件引用清单及缺件统计
         for r in db.execute("SELECT parent_url, url, name, status FROM attachment_links ORDER BY parent_url, url"):
@@ -338,6 +338,8 @@ def build_m1_dataset(
     # 3. 统一纳入所有可读附件（含父网页被过滤为“附件承载壳”或父页仅存于 HTML 的附件）
     att_records: list[dict] = []
     seen_att_ids: set[str] = set()
+    # 只沿分页和去重映射重用正文页，避免构建顺序影响历史父页的归属。
+    kept_web_by_url = dict(web_by_url)
     for att in sqlite_data["readable_attachments"]:
         doc_id = cleaner.make_attachment_id(att.get("attachment_id", ""), att["url"])
         if doc_id in seen_att_ids:
@@ -347,8 +349,17 @@ def build_m1_dataset(
         raw_parent_url = att["parent_url"] or ""
         # 若父页在初筛中被判定为重复副本或被分页合并，自动重指向规范主页面
         p_q = decisions_by_url.get(raw_parent_url, {})
-        resolved_parent_url = p_q.get("canonical_url") or absorbed_map.get(raw_parent_url) or raw_parent_url
+        resolved_parent_url = relations.resolve_parent_url(raw_parent_url, kept_web_by_url, decisions_by_url, absorbed_map)
         parent_doc = web_by_url.get(resolved_parent_url)
+        if parent_doc is None:
+            parent_doc = relations.build_reference_parent(
+                raw_parent_url, p_q, html_repairs.get(raw_parent_url), att, registry_map, as_of
+            )
+            if parent_doc is not None:
+                parent_doc["attachments"] = att_links_by_parent.get(raw_parent_url, [])
+                web_by_url[raw_parent_url] = parent_doc
+                web_records.append(parent_doc)
+                repair_stats["attachment_reference_parents"] += 1
 
         host = (urlsplit(resolved_parent_url or att["url"]).hostname or "").lower()
         host_meta = classifier.resolve_host_info(host, att.get("legacy_source", ""), registry_map)
@@ -358,8 +369,16 @@ def build_m1_dataset(
             parent_title = parent_doc["title_clean"]
             parent_pub = parent_doc["published_date"]
             parent_source = parent_doc["source"]
-            parent_doc_type = parent_doc["doc_type"]
-            parent_status = "kept_webpage"
+            if parent_doc.get("retrieval_enabled", True):
+                parent_doc_type = parent_doc["doc_type"]
+                parent_status = "kept_webpage"
+            else:
+                # 元数据页用于追溯来源，附件语义和分池继续依据附件内容。
+                parent_doc_type = None
+                parent_status = "reference_parent"
+                if p_q.get("decision") == q.DROP_ATTACHMENT_STUB:
+                    parent_status = "wrapper_parent_rescued"
+                    repair_stats["attachments_from_wrapper_parents"] += 1
         else:
             parent_doc_id = ""
             h_info = html_repairs.get(raw_parent_url) or {}
@@ -402,7 +421,8 @@ def build_m1_dataset(
             "semantic_type": sem_type,
             "temporal_type": temp_type,
             "knowledge_pool": "",
-            "visibility": att.get("visibility") or "project",
+            "visibility": ("public_isolated" if parent_doc and parent_doc["visibility"] == "public_isolated"
+                           and att.get("visibility") == "public" else att.get("visibility") or "project"),
             "quality_decision": parent_status,
             "quality_flags": [],
             "body_clean": att_body_clean,
@@ -419,6 +439,7 @@ def build_m1_dataset(
             "outbound_doc_ids": [],
         })
 
+    relations.sync_attachment_links(web_records, att_records, att_links_by_parent)
     all_docs = web_records + att_records
 
     # 4. 跨年版本链、四池划分、跨页引用图谱、规则基线简介与内容指纹
@@ -594,6 +615,9 @@ def run_build(
         quality_summary=quality_summary,
         repair_stats=repair_stats,
     )
+    # 新版交付启用关系验收，旧包仍可按其原有契约核验。
+    kb_manifest["attachment_relations_version"] = 1
+    kb_manifest["totals"]["reference_parents"] = repair_stats.get("attachment_reference_parents", 0)
 
     manifest_path = catalog_dir / "kb_manifest.json"
     sources_path = catalog_dir / "sources_catalog.json"
@@ -611,6 +635,7 @@ def run_build(
         kb_root / "classifier.py",
         kb_root / "chunker.py",
         kb_root / "catalog.py",
+        kb_root / "relations.py",
         kb_root / "builder.py",
         kb_root.parent / "ccnu_build_kb_m1.py",
     ]

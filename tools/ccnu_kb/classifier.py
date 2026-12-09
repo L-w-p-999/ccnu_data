@@ -281,7 +281,7 @@ def assign_version_series(docs: list[dict]) -> None:
         doc["series_size"] = 1
         doc["is_latest_in_series"] = True
         doc["latest_in_series_doc_id"] = ""
-        if doc["doc_type"] not in ("policy", "guide", "notice"):
+        if not doc.get("retrieval_enabled", True) or doc["doc_type"] not in ("policy", "guide", "notice"):
             continue
         norm = _SERIES_STRIP.sub("", doc["title_clean"])
         norm = _SERIES_NON_WORD.sub("", norm).casefold()
@@ -365,7 +365,7 @@ def assign_knowledge_pools(docs: list[dict], as_of: str = "2026-11-25") -> None:
         pub = doc["published_date"]
         if sem_type == "publicity":
             doc["knowledge_pool"] = "publicity"
-        elif parent is not None:
+        elif parent is not None and parent.get("retrieval_enabled", True):
             doc["knowledge_pool"] = parent["knowledge_pool"]
         else:
             if doc["org_group"] == "affiliated_or_media":

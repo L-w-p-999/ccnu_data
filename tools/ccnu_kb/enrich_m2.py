@@ -485,6 +485,7 @@ def validate_enrichment(doc: dict, raw_out: dict) -> tuple[dict, list[str]]:
 
 def select_stratified_sample(docs: list[dict], limit: int, *, seed: int = 20261125) -> list[dict]:
     """按文档类型与权威层级分层抽样（优先纳入泛化标题/典型服务页），供 M2 试跑全面验收。"""
+    docs = [doc for doc in docs if doc.get("retrieval_enabled", True)]
     if limit <= 0 or limit >= len(docs):
         return list(docs)
 
@@ -651,9 +652,9 @@ def run_enrichment(
     seen_input_doc_ids: set[str] = set()
     unique_docs: list[dict] = []
 
-    # 入口 doc_id 去重，避免重复输入导致同一文档被跑两次
+    # 入口按 doc_id 去重；仅供溯源的父页保留规则数据，无需调用模型。
     for doc in docs:
-        if doc["doc_id"] in seen_input_doc_ids:
+        if not doc.get("retrieval_enabled", True) or doc["doc_id"] in seen_input_doc_ids:
             continue
         seen_input_doc_ids.add(doc["doc_id"])
         unique_docs.append(doc)
@@ -837,9 +838,16 @@ def export_enriched_corpus(
     topic_samples: dict[str, list[dict]] = defaultdict(list)
 
     all_docs: list[dict] = []
+    reference_parents = 0
     with gzip.open(m1_dir / "documents.jsonl.gz", "rt", encoding="utf-8") as handle:
         for line in handle:
             doc = json.loads(line)
+            if not doc.get("retrieval_enabled", True):
+                # 保留父页规则摘要和双向关系，模型覆盖率按可检索文档计算。
+                reference_parents += 1
+                doc.update(doc_type_refined=doc["semantic_type"], audience=[], topic_tags=[], key_facts=[])
+                all_docs.append(doc)
+                continue
             total_docs += 1
             rec = cache.get((doc["doc_id"], doc["content_hash"]))
             if rec:
@@ -910,6 +918,7 @@ def export_enriched_corpus(
         "model": model,
         "enriched_docs": enriched_docs,
         "total_docs": total_docs,
+        "reference_parents": reference_parents,
         "audience_counts": dict(audience_counter.most_common()),
         "top_topics": [
             {"topic": tg, "count": cnt, "samples": topic_samples[tg]}
@@ -931,6 +940,7 @@ def export_enriched_corpus(
             "model": model,
             "enriched_docs": enriched_docs,
             "total_docs": total_docs,
+            "reference_parents": reference_parents,
             "coverage_pct": round(100.0 * enriched_docs / total_docs, 3) if total_docs else 0.0,
             "unique_topics": len(topic_counter),
             "audience_counts": dict(audience_counter.most_common()),
@@ -948,7 +958,8 @@ def export_enriched_corpus(
         )
 
     return {
-        "total_docs": total_docs,
+        "total_docs": total_docs + reference_parents,
+        "reference_parents": reference_parents,
         "enriched_docs": enriched_docs,
         "total_chunks": total_chunks,
         "unique_topics": len(topic_counter),
@@ -978,6 +989,9 @@ def export_batch_jsonl(
     skipped_dup_hash = 0
 
     for doc in docs:
+        # 独立 Batch 入口也可能收到全部 M1 文档，在提交前统一跳过溯源父页。
+        if not doc.get("retrieval_enabled", True):
+            continue
         did = doc["doc_id"]
         chash = doc["content_hash"]
         if did in seen_doc_ids:

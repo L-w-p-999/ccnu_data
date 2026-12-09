@@ -255,8 +255,8 @@ class M1DataLayerTests(unittest.TestCase):
                     docs_by_url[d["url"]] = d
                     docs_by_id[d["doc_id"]] = d
 
-            # 7 篇保留网页 + 2 份可读附件（含被抢救的收费清单 PDF）= 9 条文档
-            self.assertEqual(9, len(docs_by_id))
+            # 7 篇正文网页、1 篇只用于回溯的父页，以及 2 份可读附件。
+            self.assertEqual(10, len(docs_by_id))
             self.assertEqual("华中师范大学教育发展基金会章程", docs_by_url["https://jjh.ccnu.edu.cn/article/21/preview"]["title_clean"])
             self.assertEqual("2022-06-14", docs_by_url["https://jjh.ccnu.edu.cn/article/21/preview"]["published_date"])
             self.assertEqual("core", docs_by_url["https://jjh.ccnu.edu.cn/article/21/preview"]["knowledge_pool"])
@@ -278,6 +278,15 @@ class M1DataLayerTests(unittest.TestCase):
             self.assertEqual(n2026["doc_id"], docs_by_id["ATT-ZIZHU1"]["parent_doc_id"])
             self.assertIn("ATT-FEE2026", docs_by_id)
             self.assertEqual("core", docs_by_id["ATT-FEE2026"]["knowledge_pool"])
+            fee_attachment = docs_by_id["ATT-FEE2026"]
+            fee_parent = docs_by_url[fee_attachment["parent_url"]]
+            self.assertEqual(fee_parent["doc_id"], fee_attachment["parent_doc_id"])
+            self.assertEqual("ATT-FEE2026", fee_parent["attachments"][0]["attachment_doc_id"])
+            self.assertFalse(fee_parent["retrieval_enabled"])
+            with gzip.open(m1_dir / "chunks.jsonl.gz", "rt", encoding="utf-8") as f:
+                chunks = list(map(json.loads, f))
+            self.assertFalse(any(ch["doc_id"] == fee_parent["doc_id"] for ch in chunks))
+            self.assertTrue(any(ch["doc_id"] == "ATT-FEE2026" and ch["parent_doc_id"] == fee_parent["doc_id"] for ch in chunks))
             # 喜报与过期 kjc 旧通知进 news_archive，公示进 publicity
             self.assertEqual("news_archive", docs_by_url["https://chem.ccnu.edu.cn/info/1107/30611.htm"]["knowledge_pool"])
             self.assertEqual("news_archive", docs_by_url["https://kjc.ccnu.edu.cn/info/1008/1644.htm"]["knowledge_pool"])

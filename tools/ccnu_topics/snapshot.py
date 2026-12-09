@@ -34,7 +34,34 @@ def staged_directory(target):
         stage.rename(target)
 
 
-def freeze(database, target):
+def _web_rows(db, include_archived_articles):
+    """按相同顺序读取正文和历史未入库文章，保持快照唯一且可回放。"""
+    query = "SELECT url, title, body, source, published, NULL AS archive FROM documents"
+    has_jobs = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
+    if include_archived_articles and has_jobs:
+        # 旧版 BFS 曾因字数或正文指纹拒绝文章，但对带附件的通知仍保存了 HTML。
+        query += """
+            UNION ALL
+            SELECT p.url, '', '', j.source, '', p.html FROM pages p JOIN jobs j ON j.url = p.url
+            WHERE j.kind = 'article' AND j.status IN ('正文重复或不足', '未识别到正文', '正文为内嵌 PDF')
+              AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.url = p.url)
+        """
+    for record in db.execute(query + " ORDER BY url COLLATE BINARY"):
+        row = dict(record)
+        archive = row.pop("archive")
+        if archive is not None:
+            from ccnu_pilot.access import Response
+            from ccnu_pilot.parse import parse_article
+
+            parsed = parse_article(Response(200, "text/html", archive).text, row["url"])
+            if not (parsed.title.strip() and parsed.body.strip()):
+                # 无正文的来源页由 M1 按实际附件关系生成，只提供溯源与跳转。
+                continue
+            row.update(title=parsed.title, body=parsed.body, published=parsed.published)
+        yield row
+
+
+def freeze(database, target, *, include_archived_articles=False):
     """固定同一个 SQLite 读事务中的正文，后续无需访问源库。"""
     with staged_directory(target) as stage:
         text_path = stage / "documents.jsonl.gz"
@@ -42,15 +69,12 @@ def freeze(database, target):
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            rows = db.execute("""
-                SELECT url,title,body,source,published FROM documents
-                ORDER BY url COLLATE BINARY
-            """)
+            rows = _web_rows(db, include_archived_articles)
             timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
             # 固定 gzip 文件头与 JSON 序列，保证相同网页字段产生相同输入摘要。
             with text_path.open("wb") as file, gzip.GzipFile(filename="", mode="wb", fileobj=file, mtime=0) as packed:
                 for row in rows:
-                    line = json.dumps(dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                    line = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                     packed.write(line.encode("utf-8") + b"\n")
                     count += 1
         manifest = {"schema_version": 1, "created_at_utc": timestamp, "document_count": count,

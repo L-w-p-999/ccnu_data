@@ -14,6 +14,25 @@ from ccnu_pilot.storage import Store
 
 
 class BreadthTests(unittest.TestCase):
+    def test_short_notices_with_identical_body_reach_the_quality_stage(self):
+        root = "https://example.ccnu.edu.cn/"
+        paths = ("info/1001/1001.htm", "info/1001/1002.htm")
+
+        def send(address):
+            if address.endswith("/robots.txt"):
+                return Response(404, "text/plain", b"")
+            if address == root:
+                html = "".join(f'<a href="/{path}">通知</a>' for path in paths)
+            else:
+                html = f"<title>临时通知 {address[-8:]}</title><article><p>周五临时闭馆。</p></article>"
+            return Response(200, "text/html", html.encode())
+
+        # 即使两篇正文相同且小于 40 字，父通知仍各自保留供质量初筛处理。
+        with tempfile.TemporaryDirectory() as directory, closing(Store(Path(directory) / "kb.db")) as store:
+            expand(store, [(root, "官网")], 2, workers=1, interval=0, send=send)
+            self.assertEqual([root + path for path in paths],
+                             [row[0] for row in store.db.execute("SELECT url FROM documents ORDER BY url")])
+
     def test_each_site_keeps_its_own_shallowest_frontier(self):
         # 大站同层积压时，小站的下一层仍可访问，大站自身的下一层继续等待。
         hosts = ("large.ccnu.edu.cn", "small.ccnu.edu.cn")

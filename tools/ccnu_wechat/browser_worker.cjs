@@ -27,6 +27,9 @@ async function createWorker(options,providedContext){
    if(typeof f.timezone==='string')launchOptions.timezoneId=f.timezone;
    if(typeof f.color_scheme==='string')launchOptions.colorScheme=f.color_scheme;
   }
+  if(typeof options.user_agent==='string'&&options.user_agent)launchOptions.userAgent=options.user_agent;
+  if(typeof options.accept_language==='string'&&options.accept_language)
+   launchOptions.extraHTTPHeaders={...(launchOptions.extraHTTPHeaders||{}),'Accept-Language':options.accept_language};
   if(options.proxy&&typeof options.proxy==='object'&&typeof options.proxy.server==='string'&&options.proxy.server){
    // Playwright 默认不跟随系统代理，需要显式传入出口。
    launchOptions.proxy={server:options.proxy.server};

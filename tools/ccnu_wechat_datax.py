@@ -73,11 +73,15 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   verification_window=cfg.get('verification_window', 10),
                   verification_window_max=cfg.get('verification_window_max', 5),
                   max_verification_attempts=cfg.get('max_verification_attempts', 3),
-                  url_cooldown_seconds=cfg.get('verification_cool_seconds', 21600))
+                  url_cooldown_seconds=cfg.get('verification_cool_seconds', 21600),
+                  user_agent=getattr(args, 'user_agent', None),
+                  accept_language=getattr(args, 'accept_language', None),
+                  fingerprint=getattr(args, 'fingerprint', None))
     if args.auto_restart or cfg['auto_restart']:
         from ccnu_wechat.browser_batch import fetch_batch_resilient
         return fetch_batch_resilient(repo, cfg['output_dir']/'browser_articles', **kwargs,
                                      proxy_provider=getattr(args, 'proxy_provider', None),
+                                     fingerprints=getattr(args, 'fingerprints', None),
                                      max_crash_restarts=cfg['max_crash_restarts'],
                                      crash_cooldown_seconds=cfg['crash_cooldown_seconds'],
                                      verification_retries=cfg['verification_retries'],
@@ -297,6 +301,9 @@ def main(argv=None):
     parser.add_argument('--article-timeout',type=int,help='覆盖单篇取正文超时秒数（默认取配置，如8）')
     parser.add_argument('--proxy',help='出口代理 http(s)://[user:pass@]host[:port]；凭据仅留在本进程，不落盘')
     parser.add_argument('--proxy-api',help='代理提取API：连续第二轮验证时调用它换新IP（如快代理 getdps）')
+    parser.add_argument('--user-agent',help='对照实验：覆盖浏览器 User-Agent')
+    parser.add_argument('--accept-language',help='对照实验：覆盖 Accept-Language 请求头')
+    parser.add_argument('--fingerprint-json',help='对照实验：显式指定指纹 JSON，如 {"viewport":[1920,1080],"device_scale_factor":2,"color_scheme":"dark","locale":"en-US","timezone":"America/New_York"}')
     parser.add_argument('--proxy-auth',help='代理提取API返回IP的认证 user:pass')
     parser.add_argument('--workers',type=int,default=1,help='并行分片工作进程数；>1时每个子进程一个独立无头/有头浏览器与profile')
     parser.add_argument('--workers-by-account',action='store_true',help='按公众号并行：每个公众号一个浏览器进程（最多8个，忽略--workers）')
@@ -318,6 +325,17 @@ def main(argv=None):
         if args.min_gap is not None:cfg['min_gap_seconds']=args.min_gap
         if args.max_verification_skips is not None:cfg['max_verification_skips']=args.max_verification_skips
         if args.article_timeout is not None:cfg['article_timeout_seconds']=args.article_timeout
+        args.fingerprint = args.fingerprints = None
+        if args.fingerprint_json:
+            parsed = json.loads(args.fingerprint_json)
+            if isinstance(parsed, list):
+                if not parsed or any(not isinstance(x, dict) or not isinstance(x.get('viewport'), list) for x in parsed):
+                    raise ValueError('--fingerprint-json 数组元素必须为含 viewport 的对象')
+                args.fingerprints = parsed
+            elif isinstance(parsed, dict) and isinstance(parsed.get('viewport'), list):
+                args.fingerprint = parsed
+            else:
+                raise ValueError('--fingerprint-json 必须为对象或对象数组')
         args.proxy_raw = args.proxy
         args.proxy = parse_proxy(args.proxy)
         if args.proxy_api:

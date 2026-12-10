@@ -776,3 +776,31 @@ class ExplicitResumeTests(unittest.TestCase):
         session = BrowserSession(profile=self.root/'fp-profile', fingerprint=fp)
         self.assertEqual(session.options['fingerprint'], fp)
         self.assertEqual(session.options['viewport'], [1366, 768])
+
+    def test_fingerprint_family_rotates_with_browser_rebuild(self):
+        urls = [f'https://mp.weixin.qq.com/s/f{i}' for i in range(4)]
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        replies = {u: {'status': 'needs_verification', 'url': u, 'http_status': 200} for u in urls}
+        seen_fp = []
+        outer = self
+        class Sess:
+            def __init__(self, fingerprint=None, **kw):
+                seen_fp.append(fingerprint)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+            def fetch(self, url):
+                return replies[url]
+        fp0 = {'viewport': [1920, 1080], 'device_scale_factor': 2, 'color_scheme': 'dark', 'locale': 'en-US', 'timezone': 'America/New_York'}
+        fp1 = {'viewport': [1366, 768], 'device_scale_factor': 1, 'color_scheme': 'light', 'locale': 'en-US', 'timezone': 'Europe/London'}
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch_resilient(self.repo, self.root/'articles', limit=10, verification_rotate=True,
+                verification_window=2, verification_window_max=1, max_verification_skips=10,
+                max_verification_attempts=100, url_cooldown_seconds=0, profile=self.root/'p',
+                session_factory=Sess, fingerprints=[fp0, fp1], restart_cap_per_hour=10,
+                sleep_fn=lambda *_: None)
+        self.assertGreaterEqual(len(seen_fp), 2)
+        self.assertEqual(seen_fp[0], fp0)
+        self.assertEqual(seen_fp[1], fp1)

@@ -62,7 +62,8 @@ class BrowserSession:
     """一个Node工作进程拥有一个Chrome context，不读取个人浏览器配置。"""
 
     def __init__(self, profile, headless=False, verify_wait_seconds=0, viewport=None,
-                 blink_automation_off=False, proxy=None, article_timeout_seconds=0, fingerprint=None):
+                 blink_automation_off=False, proxy=None, article_timeout_seconds=0, fingerprint=None,
+                 user_agent=None, accept_language=None):
         if not 0 <= verify_wait_seconds <= 300:
             raise ValueError('verify_wait_seconds必须为0—300秒')
         if isinstance(article_timeout_seconds, bool) or not isinstance(article_timeout_seconds, int) \
@@ -90,6 +91,10 @@ class BrowserSession:
             self.options['viewport'] = viewport
         if fingerprint is not None:
             self.options['fingerprint'] = fingerprint
+        if user_agent:
+            self.options['user_agent'] = str(user_agent)
+        if accept_language:
+            self.options['accept_language'] = str(accept_language)
         if blink_automation_off:
             # 对照试验选项：移除 navigator.webdriver 自动化标记，仅按用户明确要求启用。
             self.options['blink_automation_off'] = True
@@ -210,7 +215,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verification_rotate=False, error_rotate=False, max_consecutive_errors=5,
                 verification_window=10, verification_window_max=5,
                 clear_pause_only=False, max_verification_attempts=3,
-                url_cooldown_seconds=21600, fingerprint=None):
+                url_cooldown_seconds=21600, fingerprint=None, user_agent=None, accept_language=None):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -284,7 +289,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
     with session_factory(profile=profile, headless=headless, verify_wait_seconds=verify_wait_seconds,
                               viewport=viewport, blink_automation_off=blink_automation_off,
                               article_timeout_seconds=article_timeout_seconds, proxy=proxy,
-                              fingerprint=fingerprint) as session:
+                              fingerprint=fingerprint, user_agent=user_agent,
+                              accept_language=accept_language) as session:
         for job in jobs:
             if repo.store.is_paused(HOST):
                 stats['failed'] += 1
@@ -457,7 +463,8 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           error_rotate=False, max_consecutive_errors=5,
                           verification_window=10, verification_window_max=5,
                           clear_pause_only=False, max_verification_attempts=3,
-                          url_cooldown_seconds=21600,
+                          url_cooldown_seconds=21600, fingerprint=None, fingerprints=None,
+                          user_agent=None, accept_language=None,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
 
@@ -505,9 +512,12 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
     current_profile = base_profile
     current_proxy = proxy
     rotations = 0
+    fp_index = 0
     verify_rotations = 0
     auto_resume = False
     while True:
+        if fingerprints:
+            fingerprint = fingerprints[fp_index % len(fingerprints)]
         try:
             stats = fetch_batch(repo, output, limit=limit, profile=current_profile, headless=headless,
                                 verify_wait_seconds=verify_wait_seconds, account_ids=account_ids,
@@ -523,7 +533,9 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 verification_window_max=verification_window_max,
                                 clear_pause_only=clear_pause_only,
                                 max_verification_attempts=max_verification_attempts,
-                                url_cooldown_seconds=url_cooldown_seconds)
+                                url_cooldown_seconds=url_cooldown_seconds,
+                                fingerprint=fingerprint, user_agent=user_agent,
+                                accept_language=accept_language)
             auto_resume = False
             retry_failed = False
             broken = False
@@ -551,6 +563,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
             auto_resume = reason == 'browser_error_rotate'
             if rotate_profile_on_restart:
                 current_profile = rotate_from(current_profile)
+            fp_index += 1
             if reason in ('browser_error_rotate', 'verification_window_rotate'):
                 # 5 连浏览器错误：重试失败项；验证窗口轮换：只换 IP，不重排。
                 if reason == 'browser_error_rotate':
@@ -628,6 +641,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
         sleep_fn(crash_cooldown_seconds)
         if rotate_profile_on_restart:
             current_profile = rotate_from(current_profile)
+        fp_index += 1
     aggregate['remaining'] = len(pending())
     aggregate['unresolved'] = unresolved()
     if aggregate['unresolved'] and aggregate['status'] == 'ok':

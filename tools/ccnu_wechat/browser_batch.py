@@ -163,7 +163,9 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False,
                 article_timeout_seconds=0, max_verification_skips=0, min_gap_seconds=3.5, proxy=None,
                 verification_rotate=False, error_rotate=False, max_consecutive_errors=5,
-                verification_window=10, verification_window_max=5):
+                verification_window=10, verification_window_max=5,
+                clear_pause_only=False, max_verification_attempts=3,
+                url_cooldown_seconds=21600):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -184,11 +186,19 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
     scope, where = _scope(account_ids, shard)
     params = scope or []
     with repo.db:
+        # 冷却表：同一 URL 多次验证后进入冷却，避免同一批 URL 被无限重试。
+        repo.db.execute('CREATE TABLE IF NOT EXISTS wx_url_cooldown(url TEXT PRIMARY KEY, until REAL NOT NULL)')
         if resume:
             repo.db.execute('DELETE FROM host_pauses WHERE host=?', (HOST,))
-            repo.db.execute("UPDATE wx_jobs SET status='pending',detail='' WHERE status IN ('needs_verification','restricted','rate_limited','needs_login')"+where,params)
+            if not clear_pause_only:
+                repo.db.execute("UPDATE wx_jobs SET status='pending',detail='',attempts=0 WHERE status IN ('needs_verification','restricted','rate_limited','needs_login','cooldown')"+where,params)
+                repo.db.execute('DELETE FROM wx_url_cooldown')
         if retry_failed:
             repo.db.execute("UPDATE wx_jobs SET status='pending',detail='',attempts=0 WHERE status IN ('failed','timeout','unavailable','browser_error','identity_mismatch')"+where,params)
+        # 冷却到期的 URL 自动回到队列。
+        repo.db.execute("""UPDATE wx_jobs SET status='pending', attempts=0, detail=''
+            WHERE status='cooldown' AND url IN (SELECT url FROM wx_url_cooldown WHERE until<=?)""", (time.time(),))
+        repo.db.execute('DELETE FROM wx_url_cooldown WHERE until<=?', (time.time(),))
     pending_sql = "SELECT * FROM wx_jobs WHERE status='pending'"+where+' ORDER BY rowid'
     def pending():
         return repo.store.rows(pending_sql, params)
@@ -281,6 +291,16 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 stats['status'] = 'rotate'
                 stats['stop_reason'] = 'verification_window_rotate'
                 break
+            if result.get('status') == 'needs_verification' and max_verification_attempts > 0:
+                # 单 URL 累计验证次数上限：达到后进入冷却，不再参与本轮，避免同一批 URL 死循环。
+                with repo.db:
+                    row = repo.db.execute('SELECT attempts FROM wx_jobs WHERE url=?', (url,)).fetchone()
+                    attempts = int(row[0] if row else 0) + 1
+                    if attempts >= max_verification_attempts:
+                        repo.db.execute("UPDATE wx_jobs SET status='cooldown',attempts=?,detail=? WHERE url=?",
+                                        (attempts, f'验证页{attempts}次，冷却后重试', url))
+                        repo.db.execute('INSERT OR REPLACE INTO wx_url_cooldown(url,until) VALUES(?,?)',
+                                        (url, time.time()+url_cooldown_seconds))
             if result['status'] != 'needs_verification':
                 consecutive_verifications = 0
             if result['status'] == 'needs_verification' and max_verification_skips > 0:
@@ -388,6 +408,8 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           verification_rotate=False, proxy_provider=None,
                           error_rotate=False, max_consecutive_errors=5,
                           verification_window=10, verification_window_max=5,
+                          clear_pause_only=False, max_verification_attempts=3,
+                          url_cooldown_seconds=21600,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
 
@@ -450,7 +472,10 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 verification_rotate=verification_rotate,
                                 error_rotate=error_rotate, max_consecutive_errors=max_consecutive_errors,
                                 verification_window=verification_window,
-                                verification_window_max=verification_window_max)
+                                verification_window_max=verification_window_max,
+                                clear_pause_only=clear_pause_only,
+                                max_verification_attempts=max_verification_attempts,
+                                url_cooldown_seconds=url_cooldown_seconds)
             auto_resume = False
             retry_failed = False
             broken = False
@@ -474,12 +499,14 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                 aggregate.update(status='stopped', stop_reason='restart_cap')
                 break
             sleep_fn(cooldown)
-            auto_resume = True
+            # 验证轮换不重置 needs_verification：失败 URL 留在原状态，worker 继续抓后面的新 URL。
+            auto_resume = reason == 'browser_error_rotate'
             if rotate_profile_on_restart:
                 current_profile = rotate_from(current_profile)
             if reason in ('browser_error_rotate', 'verification_window_rotate'):
-                # 5 连浏览器错误 / 最近 10 次验证超过 5 次：立即提取新 IP，并重试失败项。
-                retry_failed = True
+                # 5 连浏览器错误：重试失败项；验证窗口轮换：只换 IP，不重排。
+                if reason == 'browser_error_rotate':
+                    retry_failed = True
                 key = 'error_rotations' if reason == 'browser_error_rotate' else 'window_rotations'
                 aggregate[key] = aggregate.get(key, 0) + 1
                 if proxy_provider is not None:

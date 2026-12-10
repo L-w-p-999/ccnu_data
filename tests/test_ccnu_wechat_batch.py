@@ -728,3 +728,36 @@ class ExplicitResumeTests(unittest.TestCase):
                                  max_verification_skips=10, verification_window=10,
                                  verification_window_max=5, session_factory=self.factory(replies))
         self.assertNotEqual(result['status'], 'rotate')
+
+    def test_clear_pause_only_keeps_verification_jobs(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        with self.store.db:
+            self.store.db.execute("UPDATE wx_jobs SET status='needs_verification' WHERE url=?", (URL1,))
+            self.store.db.execute("INSERT OR REPLACE INTO host_pauses VALUES('mp.weixin.qq.com',?, 'needs_verification','')", (URL1,))
+        fetch_batch(self.repo, self.root/'articles', limit=1, clear_pause_only=True, resume=True)
+        self.assertEqual(self.store.rows('SELECT * FROM host_pauses'), [])
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'], 'needs_verification')
+
+    def test_verification_attempt_limit_puts_url_in_cooldown(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        with self.store.db:
+            self.store.db.execute("UPDATE wx_jobs SET attempts=2 WHERE url=?", (URL1,))
+        replies = {URL1: {'status': 'needs_verification', 'url': URL1, 'http_status': 200}}
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch(self.repo, self.root/'articles', limit=1, max_verification_skips=10,
+                        max_verification_attempts=3, session_factory=self.factory(replies))
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'], 'cooldown')
+        self.assertEqual(len(self.store.rows('SELECT * FROM wx_url_cooldown')), 1)
+
+    def test_rotation_does_not_requeue_verification_urls(self):
+        urls = [f'https://mp.weixin.qq.com/s/r{i}' for i in range(4)]
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        replies = {u: {'status': 'needs_verification', 'url': u, 'http_status': 200} for u in urls}
+        session = self.factory(replies)
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch_resilient(self.repo, self.root/'articles', limit=10, verification_rotate=True,
+                verification_window=2, verification_window_max=1, max_verification_attempts=100,
+                max_verification_skips=10, verification_retries=1, url_cooldown_seconds=0, profile=self.root/'p',
+                session_factory=session, restart_cap_per_hour=10, sleep_fn=lambda *_: None)
+        self.assertEqual(len(session.seen), len(set(session.seen)))

@@ -761,3 +761,18 @@ class ExplicitResumeTests(unittest.TestCase):
                 max_verification_skips=10, verification_retries=1, url_cooldown_seconds=0, profile=self.root/'p',
                 session_factory=session, restart_cap_per_hour=10, sleep_fn=lambda *_: None)
         self.assertEqual(len(session.seen), len(set(session.seen)))
+
+    def test_fingerprint_picker_never_repeats_until_pool_exhausted(self):
+        from ccnu_wechat.browser_batch import pick_fingerprint, fingerprint_key
+        keys = [fingerprint_key(pick_fingerprint(self.repo)) for _ in range(5)]
+        self.assertEqual(len(keys), len(set(keys)), '前 5 次新建浏览器应使用不同指纹')
+        # 使用次数应记入数据库
+        used = sum(r['used'] for r in self.store.rows('SELECT used FROM wx_browser_fingerprints'))
+        self.assertEqual(used, 5)
+
+    def test_session_options_carry_fingerprint(self):
+        fp = {'viewport': [1366, 768], 'device_scale_factor': 1.25,
+              'color_scheme': 'dark', 'locale': 'zh-CN', 'timezone': 'Asia/Shanghai'}
+        session = BrowserSession(profile=self.root/'fp-profile', fingerprint=fp)
+        self.assertEqual(session.options['fingerprint'], fp)
+        self.assertEqual(session.options['viewport'], [1366, 768])

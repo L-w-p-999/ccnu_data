@@ -19,16 +19,59 @@ from .parser import HOST, normalize_url, parse_article
 MAX_MESSAGE = 64 * 1024 * 1024
 
 
+VIEWPORTS = [(1200, 900), (1280, 800), (1366, 768), (1440, 900), (1536, 864),
+             (1600, 900), (1680, 1050), (1920, 1080), (2560, 1440)]
+DEVICE_SCALES = [1, 1.25, 1.5, 2]
+COLOR_SCHEMES = ['light', 'dark']
+
+
+def fingerprint_candidates():
+    """候选指纹组合：视口 × 像素比 × 配色方案；locale/时区保持中国区，避免明显异常。"""
+    for width, height in VIEWPORTS:
+        for scale in DEVICE_SCALES:
+            for scheme in COLOR_SCHEMES:
+                yield {'viewport': [width, height], 'device_scale_factor': scale,
+                       'color_scheme': scheme, 'locale': 'zh-CN', 'timezone': 'Asia/Shanghai'}
+
+
+def fingerprint_key(fp):
+    return '|'.join([f"{fp['viewport'][0]}x{fp['viewport'][1]}", str(fp['device_scale_factor']),
+                     fp['color_scheme'], fp['locale'], fp['timezone']])
+
+
+def pick_fingerprint(repo):
+    """挑一个使用次数最少的指纹并记录，保证每次新建浏览器尽量不与之前重复。"""
+    with repo.db:
+        repo.db.execute('CREATE TABLE IF NOT EXISTS wx_browser_fingerprints('
+                        'key TEXT PRIMARY KEY, used INTEGER NOT NULL DEFAULT 0, last REAL NOT NULL DEFAULT 0)')
+    used = {r['key']: r['used'] for r in repo.store.rows('SELECT key, used FROM wx_browser_fingerprints')}
+    best = None
+    for fp in fingerprint_candidates():
+        key = fingerprint_key(fp)
+        count = used.get(key, 0)
+        if best is None or count < best[0]:
+            best = (count, key, fp)
+    count, key, fp = best
+    with repo.db:
+        repo.db.execute('INSERT INTO wx_browser_fingerprints(key,used,last) VALUES(?,1,?) '
+                        'ON CONFLICT(key) DO UPDATE SET used=used+1,last=excluded.last', (key, time.time()))
+    return fp
+
+
 class BrowserSession:
     """一个Node工作进程拥有一个Chrome context，不读取个人浏览器配置。"""
 
     def __init__(self, profile, headless=False, verify_wait_seconds=0, viewport=None,
-                 blink_automation_off=False, proxy=None, article_timeout_seconds=0):
+                 blink_automation_off=False, proxy=None, article_timeout_seconds=0, fingerprint=None):
         if not 0 <= verify_wait_seconds <= 300:
             raise ValueError('verify_wait_seconds必须为0—300秒')
         if isinstance(article_timeout_seconds, bool) or not isinstance(article_timeout_seconds, int) \
                 or not 0 <= article_timeout_seconds <= 300:
             raise ValueError('article_timeout_seconds必须为0—300秒')
+        if fingerprint is not None:
+            if not isinstance(fingerprint, dict) or not isinstance(fingerprint.get('viewport'), list):
+                raise ValueError('fingerprint必须为含viewport的字典')
+            viewport = fingerprint['viewport']
         if viewport is not None:
             viewport = list(viewport)
             if len(viewport) != 2 or not all(isinstance(v, int) and 320 <= v <= 4096 for v in viewport):
@@ -45,6 +88,8 @@ class BrowserSession:
                         'channel': os.environ.get('CCNU_BROWSER_CHANNEL', 'chrome')}
         if viewport is not None:
             self.options['viewport'] = viewport
+        if fingerprint is not None:
+            self.options['fingerprint'] = fingerprint
         if blink_automation_off:
             # 对照试验选项：移除 navigator.webdriver 自动化标记，仅按用户明确要求启用。
             self.options['blink_automation_off'] = True
@@ -165,7 +210,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verification_rotate=False, error_rotate=False, max_consecutive_errors=5,
                 verification_window=10, verification_window_max=5,
                 clear_pause_only=False, max_verification_attempts=3,
-                url_cooldown_seconds=21600):
+                url_cooldown_seconds=21600, fingerprint=None):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -234,9 +279,12 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
     consecutive_verifications = 0
     consecutive_errors = 0
     recent = deque(maxlen=max(1, verification_window))
+    if fingerprint is None:
+        fingerprint = pick_fingerprint(repo)
     with session_factory(profile=profile, headless=headless, verify_wait_seconds=verify_wait_seconds,
                               viewport=viewport, blink_automation_off=blink_automation_off,
-                              article_timeout_seconds=article_timeout_seconds, proxy=proxy) as session:
+                              article_timeout_seconds=article_timeout_seconds, proxy=proxy,
+                              fingerprint=fingerprint) as session:
         for job in jobs:
             if repo.store.is_paused(HOST):
                 stats['failed'] += 1

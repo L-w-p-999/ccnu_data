@@ -17,6 +17,16 @@ async function createWorker(options,providedContext){
    acceptDownloads:false,timeout:30000,viewport:options.viewport&&Array.isArray(options.viewport)&&options.viewport.length===2
     ?{width:options.viewport[0],height:options.viewport[1]}:{width:1200,height:900},
   };
+  if(options.fingerprint&&typeof options.fingerprint==='object'){
+   // 每次新建浏览器使用调度器分配的指纹：视口/像素比/配色/语言/时区。
+   const f=options.fingerprint;
+   if(Array.isArray(f.viewport)&&f.viewport.length===2&&f.viewport.every(v=>Number.isInteger(v)))
+    launchOptions.viewport={width:f.viewport[0],height:f.viewport[1]};
+   if(typeof f.device_scale_factor==='number')launchOptions.deviceScaleFactor=f.device_scale_factor;
+   if(typeof f.locale==='string')launchOptions.locale=f.locale;
+   if(typeof f.timezone==='string')launchOptions.timezoneId=f.timezone;
+   if(typeof f.color_scheme==='string')launchOptions.colorScheme=f.color_scheme;
+  }
   if(options.proxy&&typeof options.proxy==='object'&&typeof options.proxy.server==='string'&&options.proxy.server){
    // Playwright 默认不跟随系统代理，需要显式传入出口。
    launchOptions.proxy={server:options.proxy.server};

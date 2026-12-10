@@ -859,3 +859,12 @@ class ExplicitResumeTests(unittest.TestCase):
         self.assertEqual(len(calls), 1, '连续 3 次浏览器错误应换一次 IP')
         self.assertEqual(proxies[0], {'server': 'http://old:1'})
         self.assertEqual(proxies[-1], {'server': 'http://new:1'})
+
+    def test_fingerprint_family_members_differ_in_at_least_ten_params(self):
+        from ccnu_wechat.browser_batch import generate_fingerprint_family
+        fam = generate_fingerprint_family(8)
+        self.assertEqual(len(fam), 8)
+        self.assertEqual(len({str(sorted(f.items())) for f in fam}), 8, '家族成员应互不重复')
+        for a, b in zip(fam, fam[1:]):
+            diff = [k for k in a if a[k] != b[k]]
+            self.assertGreaterEqual(len(diff), 10, f'相邻指纹只差 {len(diff)} 项')

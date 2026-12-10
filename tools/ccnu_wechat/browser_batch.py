@@ -39,6 +39,57 @@ def fingerprint_key(fp):
                      fp['color_scheme'], fp['locale'], fp['timezone']])
 
 
+FP_UA_VERSIONS = [141, 142, 143, 144, 145, 146, 147, 148]
+FP_LANG = ['en-US,en;q=0.9', 'en-GB,en;q=0.8', 'en-CA,en;q=0.7', 'en-AU,en;q=0.6']
+FP_VIEWPORTS = [[1920, 1080], [2560, 1440], [1600, 900], [1366, 768],
+                [1536, 864], [1680, 1050], [1280, 800], [1440, 900]]
+FP_SCALES = [2, 1.5, 1.25, 1]
+FP_SCREENS = [[2560, 1440], [1920, 1080], [1600, 900], [1366, 768]]
+FP_DEPTH = [24, 30]
+FP_TZ = ['America/New_York', 'America/Los_Angeles', 'America/Chicago',
+         'Europe/London', 'America/Toronto', 'Australia/Sydney']
+FP_CORES = [4, 8, 12, 16]
+FP_MEM = [4, 8, 16]
+FP_GPU = [
+    ('Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
+    ('Google Inc. (Intel)', 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
+    ('Google Inc. (AMD)', 'ANGLE (AMD, AMD Radeon RX 580 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
+    ('Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)'),
+]
+
+
+def generate_fingerprint_family(count=8, seed=0):
+    """生成一组差异明显的极端指纹；相邻成员至少改动 10 项参数。"""
+    members = []
+    for i in range(count):
+        k = i + seed
+        version = FP_UA_VERSIONS[k % len(FP_UA_VERSIONS)]
+        viewport = FP_VIEWPORTS[k % len(FP_VIEWPORTS)]
+        screen = FP_SCREENS[(k + 1) % len(FP_SCREENS)]
+        vendor, renderer = FP_GPU[k % len(FP_GPU)]
+        members.append({
+            'user_agent': (f'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                           f'(KHTML, like Gecko) Chrome/{version}.0.0.0 Safari/537.36'),
+            'ua_version': version,
+            'accept_language': FP_LANG[k % len(FP_LANG)],
+            'viewport': list(viewport),
+            'device_scale_factor': FP_SCALES[k % len(FP_SCALES)],
+            'color_scheme': 'dark' if k % 2 == 0 else 'light',
+            'locale': 'en-US',
+            'timezone': FP_TZ[k % len(FP_TZ)],
+            'platform': 'Win32',
+            'hardware_concurrency': FP_CORES[k % len(FP_CORES)],
+            'device_memory': FP_MEM[k % len(FP_MEM)],
+            'screen_width': screen[0],
+            'screen_height': screen[1],
+            'color_depth': FP_DEPTH[k % len(FP_DEPTH)],
+            'webgl_vendor': vendor,
+            'webgl_renderer': renderer,
+            'dnt': 1 if k % 3 == 0 else 0,
+        })
+    return members
+
+
 def pick_fingerprint(repo):
     """挑一个使用次数最少的指纹并记录，保证每次新建浏览器尽量不与之前重复。"""
     with repo.db:

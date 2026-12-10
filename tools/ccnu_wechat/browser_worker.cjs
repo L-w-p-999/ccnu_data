@@ -27,9 +27,20 @@ async function createWorker(options,providedContext){
    if(typeof f.timezone==='string')launchOptions.timezoneId=f.timezone;
    if(typeof f.color_scheme==='string')launchOptions.colorScheme=f.color_scheme;
   }
-  if(typeof options.user_agent==='string'&&options.user_agent)launchOptions.userAgent=options.user_agent;
-  if(typeof options.accept_language==='string'&&options.accept_language)
-   launchOptions.extraHTTPHeaders={...(launchOptions.extraHTTPHeaders||{}),'Accept-Language':options.accept_language};
+  const fp=options.fingerprint&&typeof options.fingerprint==='object'?options.fingerprint:null;
+  const ua=(fp&&typeof fp.user_agent==='string'&&fp.user_agent)||(typeof options.user_agent==='string'?options.user_agent:'');
+  if(ua)launchOptions.userAgent=ua;
+  const headers={...(launchOptions.extraHTTPHeaders||{})};
+  const al=(fp&&typeof fp.accept_language==='string'&&fp.accept_language)||options.accept_language;
+  if(typeof al==='string'&&al)headers['Accept-Language']=al;
+  if(fp&&fp.dnt)headers['DNT']='1';
+  if(fp&&fp.ua_version){
+   const v=String(fp.ua_version);
+   headers['sec-ch-ua']=`"Chromium";v="${v}", "Google Chrome";v="${v}", "Not-A.Brand";v="99"`;
+   headers['sec-ch-ua-mobile']='?0';
+   headers['sec-ch-ua-platform']='"Windows"';
+  }
+  if(Object.keys(headers).length)launchOptions.extraHTTPHeaders=headers;
   if(options.proxy&&typeof options.proxy==='object'&&typeof options.proxy.server==='string'&&options.proxy.server){
    // Playwright 默认不跟随系统代理，需要显式传入出口。
    launchOptions.proxy={server:options.proxy.server};
@@ -41,6 +52,33 @@ async function createWorker(options,providedContext){
    launchOptions.args=['--disable-blink-features=AutomationControlled'];
   }
   context=await chromium.launchPersistentContext(profile,launchOptions);
+  if(fp&&(fp.hardware_concurrency||fp.device_memory||fp.screen_width||fp.color_depth||fp.webgl_vendor)){
+   await context.addInitScript((f)=>{
+    const def=(obj,key,value)=>{try{Object.defineProperty(obj,key,{get:()=>value,configurable:true});}catch(e){}};
+    if(f.platform)def(navigator,'platform',String(f.platform));
+    if(f.hardware_concurrency)def(navigator,'hardwareConcurrency',Number(f.hardware_concurrency));
+    if(f.device_memory)def(navigator,'deviceMemory',Number(f.device_memory));
+    if(f.screen_width)def(screen,'width',Number(f.screen_width));
+    if(f.screen_height)def(screen,'height',Number(f.screen_height));
+    if(f.screen_width)def(screen,'availWidth',Number(f.screen_width));
+    if(f.screen_height)def(screen,'availHeight',Number(f.screen_height)-40);
+    if(f.color_depth)def(screen,'colorDepth',Number(f.color_depth));
+    if(f.color_depth)def(screen,'pixelDepth',Number(f.color_depth));
+    if(f.webgl_vendor||f.webgl_renderer){
+     const patch=(proto)=>{
+      if(!proto||!proto.getParameter)return;
+      const orig=proto.getParameter;
+      proto.getParameter=function(p){
+       if(p===37445&&f.webgl_vendor)return String(f.webgl_vendor);
+       if(p===37446&&f.webgl_renderer)return String(f.webgl_renderer);
+       return orig.call(this,p);
+      };
+     };
+     patch(window.WebGLRenderingContext&&WebGLRenderingContext.prototype);
+     patch(window.WebGL2RenderingContext&&WebGL2RenderingContext.prototype);
+    }
+   }, f);
+  }
  }
  await context.route('**/*',route=>{
   const request=route.request();let u;

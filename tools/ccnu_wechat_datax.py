@@ -305,7 +305,8 @@ def main(argv=None):
     parser.add_argument('--proxy-api',help='代理提取API：连续第二轮验证时调用它换新IP（如快代理 getdps）')
     parser.add_argument('--user-agent',help='对照实验：覆盖浏览器 User-Agent')
     parser.add_argument('--accept-language',help='对照实验：覆盖 Accept-Language 请求头')
-    parser.add_argument('--fingerprint-json',help='对照实验：显式指定指纹 JSON，如 {"viewport":[1920,1080],"device_scale_factor":2,"color_scheme":"dark","locale":"en-US","timezone":"America/New_York"}')
+    parser.add_argument('--fingerprint-json',help='对照实验：显式指定指纹对象或数组（数组时每次重建切换到下一个）')
+    parser.add_argument('--fingerprint-family',type=int,help='对照实验：自动生成 N 套差异明显的极端指纹，每次重建切换一套')
     parser.add_argument('--proxy-auth',help='代理提取API返回IP的认证 user:pass')
     parser.add_argument('--workers',type=int,default=1,help='并行分片工作进程数；>1时每个子进程一个独立无头/有头浏览器与profile')
     parser.add_argument('--workers-by-account',action='store_true',help='按公众号并行：每个公众号一个浏览器进程（最多8个，忽略--workers）')
@@ -328,7 +329,12 @@ def main(argv=None):
         if args.max_verification_skips is not None:cfg['max_verification_skips']=args.max_verification_skips
         if args.article_timeout is not None:cfg['article_timeout_seconds']=args.article_timeout
         args.fingerprint = args.fingerprints = None
-        if args.fingerprint_json:
+        if args.fingerprint_family:
+            from ccnu_wechat.browser_batch import generate_fingerprint_family
+            if not 1 <= args.fingerprint_family <= 32:
+                raise ValueError('--fingerprint-family 必须在1—32之间')
+            args.fingerprints = generate_fingerprint_family(args.fingerprint_family)
+        elif args.fingerprint_json:
             parsed = json.loads(args.fingerprint_json)
             if isinstance(parsed, list):
                 if not parsed or any(not isinstance(x, dict) or not isinstance(x.get('viewport'), list) for x in parsed):

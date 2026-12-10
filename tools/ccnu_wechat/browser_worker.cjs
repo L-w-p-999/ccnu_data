@@ -77,7 +77,7 @@ async function createWorker(options,providedContext){
      patch(window.WebGLRenderingContext&&WebGLRenderingContext.prototype);
      patch(window.WebGL2RenderingContext&&WebGL2RenderingContext.prototype);
     }
-   }, f);
+   }, fp);
   }
  }
  await context.route('**/*',route=>{

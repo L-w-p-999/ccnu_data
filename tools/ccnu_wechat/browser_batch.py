@@ -564,22 +564,19 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
             if rotate_profile_on_restart:
                 current_profile = rotate_from(current_profile)
             fp_index += 1
-            if reason in ('browser_error_rotate', 'verification_window_rotate'):
-                # 5 连浏览器错误：重试失败项；验证窗口轮换：只换 IP，不重排。
-                if reason == 'browser_error_rotate':
-                    retry_failed = True
-                key = 'error_rotations' if reason == 'browser_error_rotate' else 'window_rotations'
-                aggregate[key] = aggregate.get(key, 0) + 1
+            if reason == 'browser_error_rotate':
+                # 只有连续 N 次浏览器错误（IP 失效）才换 IP，并重试失败项。
+                retry_failed = True
+                aggregate['error_rotations'] = aggregate.get('error_rotations', 0) + 1
                 if proxy_provider is not None:
                     candidate = proxy_provider()
                     if candidate:
                         current_proxy = candidate
                         aggregate['proxy_rotations'] = aggregate.get('proxy_rotations', 0) + 1
             else:
-                # 验证轮换单独计数：第一次只换 profile，第二次才换 IP（不被错误轮换打乱奇偶）。
+                # 验证轮换只重建浏览器（换指纹），不换 IP。
                 verify_rotations += 1
                 aggregate['verification_rotations'] = verify_rotations
-                current_proxy = rotated_proxy(current_proxy, proxy_provider, verify_rotations)
             continue
         if outcome == 'paused':
             reason = _pause_reason(repo)

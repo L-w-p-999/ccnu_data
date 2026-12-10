@@ -76,7 +76,8 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   url_cooldown_seconds=cfg.get('verification_cool_seconds', 21600),
                   user_agent=getattr(args, 'user_agent', None),
                   accept_language=getattr(args, 'accept_language', None),
-                  fingerprint=getattr(args, 'fingerprint', None))
+                  fingerprint=getattr(args, 'fingerprint', None),
+                  max_consecutive_errors=cfg.get('max_consecutive_errors', 3))
     if args.auto_restart or cfg['auto_restart']:
         from ccnu_wechat.browser_batch import fetch_batch_resilient
         return fetch_batch_resilient(repo, cfg['output_dir']/'browser_articles', **kwargs,
@@ -153,7 +154,8 @@ def load_settings(path):
               'restart_cap_per_hour':6,'blink_automation_off':False,'max_article_attempts':3,
               'article_timeout_seconds':0,'max_verification_skips':0,'min_gap_seconds':3.5,
               'verification_window':10,'verification_window_max':5,
-              'max_verification_attempts':3,'verification_cool_seconds':21600}
+              'max_verification_attempts':3,'verification_cool_seconds':21600,
+              'max_consecutive_errors':3}
     defaults.update(raw)
     for k in ('db_path','accounts_path','registry_path','output_dir','names_path','pipeline_config'):
         if defaults[k]:

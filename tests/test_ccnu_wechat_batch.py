@@ -804,3 +804,58 @@ class ExplicitResumeTests(unittest.TestCase):
         self.assertGreaterEqual(len(seen_fp), 2)
         self.assertEqual(seen_fp[0], fp0)
         self.assertEqual(seen_fp[1], fp1)
+
+    def test_verification_rotation_keeps_same_proxy(self):
+        urls = [f'https://mp.weixin.qq.com/s/v{i}' for i in range(4)]
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        replies = {u: {'status': 'needs_verification', 'url': u, 'http_status': 200} for u in urls}
+        proxies = []
+        class Sess:
+            def __init__(self, proxy=None, **kw):
+                proxies.append(proxy)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+            def fetch(self, url):
+                return replies[url]
+        calls = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch_resilient(self.repo, self.root/'articles', limit=10, verification_rotate=True,
+                verification_window=2, verification_window_max=1, max_verification_skips=10,
+                max_verification_attempts=100, url_cooldown_seconds=0, profile=self.root/'p',
+                session_factory=Sess, proxy={'server': 'http://old:1'},
+                proxy_provider=lambda: (calls.append(1) or {'server': 'http://new:1'}),
+                restart_cap_per_hour=10, sleep_fn=lambda *_: None)
+        self.assertEqual(calls, [], '验证轮换不应调用提取 API 换 IP')
+        self.assertTrue(all(p == {'server': 'http://old:1'} for p in proxies))
+
+    def test_three_consecutive_browser_errors_switch_proxy(self):
+        urls = [f'https://mp.weixin.qq.com/s/e{i}' for i in range(3)]
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        proxies = []
+        class Sess:
+            calls = 0
+            def __init__(self, proxy=None, **kw):
+                proxies.append(proxy)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+            def fetch(self, url):
+                Sess.calls += 1
+                if Sess.calls <= 3:
+                    return {'status': 'browser_error', 'url': url, 'detail': 'tunnel'}
+                return response(url)
+        calls = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch_resilient(self.repo, self.root/'articles', limit=10, error_rotate=True,
+                max_consecutive_errors=3, profile=self.root/'p', session_factory=Sess,
+                proxy={'server': 'http://old:1'},
+                proxy_provider=lambda: (calls.append(1) or {'server': 'http://new:1'}),
+                crash_cooldown_seconds=0, restart_cap_per_hour=10, sleep_fn=lambda *_: None)
+        self.assertEqual(len(calls), 1, '连续 3 次浏览器错误应换一次 IP')
+        self.assertEqual(proxies[0], {'server': 'http://old:1'})
+        self.assertEqual(proxies[-1], {'server': 'http://new:1'})

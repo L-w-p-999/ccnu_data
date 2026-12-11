@@ -473,6 +473,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 with repo.db:
                     row = repo.db.execute('SELECT attempts FROM wx_jobs WHERE url=?', (url,)).fetchone()
                     attempts = int(row[0] if row else 0) + 1
+                    # 每次验证都要把计数落库，否则下次仍从 0 开始，冷却永远不会触发。
+                    repo.db.execute('UPDATE wx_jobs SET attempts=? WHERE url=?', (attempts, url))
                     if attempts >= max_verification_attempts:
                         repo.db.execute("UPDATE wx_jobs SET status='cooldown',attempts=?,detail=? WHERE url=?",
                                         (attempts, f'验证页{attempts}次，冷却后重试', url))

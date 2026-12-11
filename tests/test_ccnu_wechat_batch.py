@@ -749,6 +749,22 @@ class ExplicitResumeTests(unittest.TestCase):
         self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'], 'cooldown')
         self.assertEqual(len(self.store.rows('SELECT * FROM wx_url_cooldown')), 1)
 
+    def test_verification_attempts_accumulate_across_runs(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        replies = {URL1: {'status': 'needs_verification', 'url': URL1, 'http_status': 200}}
+        with patch('ccnu_wechat.browser.time.sleep'):
+            for expected in (1, 2):
+                fetch_batch(self.repo, self.root/'articles', limit=1, max_verification_skips=10,
+                            max_verification_attempts=3, session_factory=self.factory(replies))
+                row = self.store.rows('SELECT status,attempts FROM wx_jobs WHERE url=?', (URL1,))[0]
+                self.assertEqual((row['status'], row['attempts']), ('needs_verification', expected))
+                # 模拟把该 URL 重新放回队列（不重置 attempts），验证计数会累积到冷却阈值。
+                with self.store.db:
+                    self.store.db.execute("UPDATE wx_jobs SET status='pending' WHERE url=?", (URL1,))
+            fetch_batch(self.repo, self.root/'articles', limit=1, max_verification_skips=10,
+                        max_verification_attempts=3, session_factory=self.factory(replies))
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'], 'cooldown')
+
     def test_rotation_does_not_requeue_verification_urls(self):
         urls = [f'https://mp.weixin.qq.com/s/r{i}' for i in range(4)]
         for u in urls:

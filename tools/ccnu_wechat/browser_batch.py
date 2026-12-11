@@ -34,6 +34,17 @@ def fingerprint_candidates():
                        'color_scheme': scheme, 'locale': 'zh-CN', 'timezone': 'Asia/Shanghai'}
 
 
+def fingerprint_signature(fp):
+    """把一套指纹压成可比较的字符串，用于会话记录与统计。"""
+    viewport = fp.get('viewport') or [0, 0]
+    return '|'.join(str(v) for v in (
+        fp.get('ua_version') or '', f'{viewport[0]}x{viewport[1]}',
+        fp.get('device_scale_factor'), fp.get('color_scheme'), fp.get('timezone'),
+        fp.get('accept_language'), fp.get('hardware_concurrency'), fp.get('device_memory'),
+        fp.get('webgl_vendor'), fp.get('dnt'),
+    ))
+
+
 def fingerprint_key(fp):
     return '|'.join([f"{fp['viewport'][0]}x{fp['viewport'][1]}", str(fp['device_scale_factor']),
                      fp['color_scheme'], fp['locale'], fp['timezone']])
@@ -337,6 +348,12 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
     recent = deque(maxlen=max(1, verification_window))
     if fingerprint is None:
         fingerprint = pick_fingerprint(repo)
+    with repo.db:
+        repo.db.execute('CREATE TABLE IF NOT EXISTS wx_browser_sessions('
+                        'id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, '
+                        'fingerprint TEXT NOT NULL, created REAL NOT NULL)')
+        repo.db.execute('INSERT INTO wx_browser_sessions(profile,fingerprint,created) VALUES(?,?,?)',
+                        (str(profile), fingerprint_signature(fingerprint), time.time()))
     with session_factory(profile=profile, headless=headless, verify_wait_seconds=verify_wait_seconds,
                               viewport=viewport, blink_automation_off=blink_automation_off,
                               article_timeout_seconds=article_timeout_seconds, proxy=proxy,

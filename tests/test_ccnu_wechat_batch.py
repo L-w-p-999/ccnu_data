@@ -868,3 +868,16 @@ class ExplicitResumeTests(unittest.TestCase):
         for a, b in zip(fam, fam[1:]):
             diff = [k for k in a if a[k] != b[k]]
             self.assertGreaterEqual(len(diff), 10, f'相邻指纹只差 {len(diff)} 项')
+
+    def test_each_browser_session_records_fingerprint(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        fp = {'viewport': [1366, 768], 'device_scale_factor': 1, 'color_scheme': 'light',
+              'locale': 'en-US', 'timezone': 'Europe/London', 'accept_language': 'en-US,en;q=0.9',
+              'hardware_concurrency': 8, 'device_memory': 8, 'webgl_vendor': 'Google Inc. (Intel)', 'dnt': 0}
+        with patch('ccnu_wechat.browser.time.sleep'):
+            fetch_batch(self.repo, self.root/'articles', limit=1, fingerprint=fp,
+                        session_factory=self.factory({URL1: response(URL1)}))
+        rows = self.store.rows('SELECT profile, fingerprint FROM wx_browser_sessions')
+        self.assertEqual(len(rows), 1)
+        self.assertIn('1366x768', rows[0]['fingerprint'])
+        self.assertIn('Europe/London', rows[0]['fingerprint'])

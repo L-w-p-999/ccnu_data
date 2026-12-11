@@ -101,78 +101,78 @@ def generate_fingerprint_family(count=8, seed=0):
     return members
 
 
-FP_UA_LIST = [141, 142, 143, 144, 145, 146, 147, 148]
-FP_LANG_LIST = ['en-US,en;q=0.9', 'en-GB,en;q=0.8', 'en-CA,en;q=0.7', 'en-AU,en;q=0.6']
-FP_VIEW_LIST = [[1920, 1080], [2560, 1440], [1600, 900], [1366, 768], [1536, 864],
-                [1680, 1050], [1280, 800], [1440, 900], [1360, 1024], [1728, 1117],
-                [2880, 1800], [1024, 768]]
-FP_SCALE_LIST = [2, 1.5, 1.25, 1]
-FP_SCHEME_LIST = ['dark', 'light']
-FP_TZ_LIST = ['America/New_York', 'America/Los_Angeles', 'America/Chicago', 'Europe/London',
-              'America/Toronto', 'Australia/Sydney', 'Asia/Tokyo', 'Europe/Berlin']
-FP_CORE_LIST = [4, 8, 12, 16]
-FP_MEM_LIST = [4, 8, 16]
-FP_GPU_LIST = [
-    ('Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
-    ('Google Inc. (Intel)', 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
-    ('Google Inc. (AMD)', 'ANGLE (AMD, AMD Radeon RX 580 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
-    ('Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)'),
-]
-FP_SCREEN_LIST = [[2560, 1440], [1920, 1080], [1600, 900], [1366, 768]]
+FP_REAL_UA_VERSION = 158
+FP_MAC_UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
+             '(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36')
+FP_REGIONS = {
+    'cn': {'accept_language': 'zh-CN,zh;q=0.9', 'locale': 'zh-CN', 'timezones': ['Asia/Shanghai']},
+    'us': {'accept_language': 'en-US,en;q=0.9', 'locale': 'en-US',
+           'timezones': ['America/New_York', 'America/Los_Angeles', 'America/Chicago', 'America/Toronto']},
+}
+FP_VIEW_LIST = [[1440, 900], [1512, 982], [1680, 1050], [1920, 1080], [2560, 1440],
+                [1728, 1117], [1280, 800], [1366, 768]]
+FP_SCALE_LIST = [2, 1.5, 1]
+FP_SCHEME_LIST = ['light', 'dark']
+FP_CORE_LIST = [8, 10, 12]
+FP_MEM_LIST = [8, 16]
+FP_SCREEN_LIST = [[1440, 900], [1512, 982], [1680, 1050], [1920, 1080], [2560, 1600], [1280, 800]]
 FP_DEPTH_LIST = [24, 30]
 FP_DNT_LIST = [0, 1]
 
 
-FP_SPACE = 8 * 4 * 12 * 4 * 2 * 8 * 4 * 3 * 4 * 4 * 2 * 3  # 9,437,184
+def fingerprint_space(region='cn'):
+    r = FP_REGIONS.get(region) or FP_REGIONS['cn']
+    return (len(FP_VIEW_LIST) * len(FP_SCALE_LIST) * len(FP_SCHEME_LIST) * len(r['timezones'])
+            * len(FP_CORE_LIST) * len(FP_MEM_LIST) * len(FP_SCREEN_LIST)
+            * len(FP_DEPTH_LIST) * len(FP_DNT_LIST))
 
 
-def fingerprint_from_index(n):
-    """按混合进制把全局序号展开成一套指纹。
+def fingerprint_from_index(n, region='cn'):
+    """按混合进制展开成与真实机器一致的指纹。
 
-    先用与空间互质的线性同余打散序号，否则相邻序号只差 UA 版本一个参数；
-    打散后相邻浏览器在大多数维度上都不同，且 seq < FP_SPACE 时不会重复。
+    真实 Chrome 158 + macOS + 真实 Apple GPU（不再伪造 WebGL），
+    语言/时区跟随出口地区；序号先线性同余打散，避免相邻会话只差一项。
     """
-    n = (48271 * (n % FP_SPACE) + 12345) % FP_SPACE
-    dims = [FP_UA_LIST, FP_LANG_LIST, FP_VIEW_LIST, FP_SCALE_LIST, FP_SCHEME_LIST, FP_TZ_LIST,
-            FP_CORE_LIST, FP_MEM_LIST, FP_GPU_LIST, FP_SCREEN_LIST, FP_DEPTH_LIST, FP_DNT_LIST]
+    region = region if region in FP_REGIONS else 'cn'
+    r = FP_REGIONS[region]
+    space = fingerprint_space(region)
+    n = (48271 * (n % space) + 12345) % space
+    dims = [FP_VIEW_LIST, FP_SCALE_LIST, FP_SCHEME_LIST, r['timezones'],
+            FP_CORE_LIST, FP_MEM_LIST, FP_SCREEN_LIST, FP_DEPTH_LIST, FP_DNT_LIST]
     parts = []
     for dim in dims:
         parts.append(dim[n % len(dim)])
         n //= len(dim)
-    ua, lang, viewport, scale, scheme, tz, cores, mem, gpu, screen, depth, dnt = parts
-    vendor, renderer = gpu
+    viewport, scale, scheme, tz, cores, mem, screen, depth, dnt = parts
     screen_w = max(int(screen[0]), int(viewport[0]))
     screen_h = max(int(screen[1]), int(viewport[1]))
     return {
-        'user_agent': (f'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                       f'(KHTML, like Gecko) Chrome/{ua}.0.0.0 Safari/537.36'),
-        'ua_version': ua,
-        'accept_language': lang,
+        'user_agent': FP_MAC_UA,
+        'ua_version': FP_REAL_UA_VERSION,
+        'accept_language': r['accept_language'],
         'viewport': list(viewport),
         'device_scale_factor': scale,
         'color_scheme': scheme,
-        'locale': 'en-US',
+        'locale': r['locale'],
         'timezone': tz,
-        'platform': 'Win32',
+        'platform': 'MacIntel',
         'hardware_concurrency': cores,
         'device_memory': mem,
         'screen_width': screen_w,
         'screen_height': screen_h,
         'color_depth': depth,
-        'webgl_vendor': vendor,
-        'webgl_renderer': renderer,
         'dnt': dnt,
     }
 
 
-def pick_fingerprint(repo):
+def pick_fingerprint(repo, region='cn'):
     """用全局自增序号生成指纹：每个新建浏览器都拿到此前没用过的组合。"""
     with repo.db:
         repo.db.execute('CREATE TABLE IF NOT EXISTS wx_fingerprint_counter(id INTEGER PRIMARY KEY CHECK (id=1), value INTEGER NOT NULL)')
         repo.db.execute('INSERT OR IGNORE INTO wx_fingerprint_counter(id,value) VALUES(1,0)')
         repo.db.execute('UPDATE wx_fingerprint_counter SET value=value+1 WHERE id=1')
     seq = repo.db.execute('SELECT value FROM wx_fingerprint_counter WHERE id=1').fetchone()[0]
-    return fingerprint_from_index(seq)
+    return fingerprint_from_index(seq, region)
 
 
 class BrowserSession:
@@ -332,7 +332,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verification_rotate=False, error_rotate=False, max_consecutive_errors=5,
                 verification_window=10, verification_window_max=5,
                 clear_pause_only=False, max_verification_attempts=3,
-                url_cooldown_seconds=21600, fingerprint=None, user_agent=None, accept_language=None):
+                url_cooldown_seconds=21600, fingerprint=None, fingerprint_region='cn', user_agent=None, accept_language=None):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -402,7 +402,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
     consecutive_errors = 0
     recent = deque(maxlen=max(1, verification_window))
     if fingerprint is None:
-        fingerprint = pick_fingerprint(repo)
+        fingerprint = pick_fingerprint(repo, fingerprint_region)
     with repo.db:
         repo.db.execute('CREATE TABLE IF NOT EXISTS wx_browser_sessions('
                         'id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, '
@@ -588,7 +588,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           error_rotate=False, max_consecutive_errors=5,
                           verification_window=10, verification_window_max=5,
                           clear_pause_only=False, max_verification_attempts=3,
-                          url_cooldown_seconds=21600, fingerprint=None, fingerprints=None,
+                          url_cooldown_seconds=21600, fingerprint=None, fingerprints=None, fingerprint_region='cn',
                           user_agent=None, accept_language=None,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
@@ -659,8 +659,8 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 clear_pause_only=clear_pause_only,
                                 max_verification_attempts=max_verification_attempts,
                                 url_cooldown_seconds=url_cooldown_seconds,
-                                fingerprint=fingerprint, user_agent=user_agent,
-                                accept_language=accept_language)
+                                fingerprint=fingerprint, fingerprint_region=fingerprint_region,
+                                user_agent=user_agent, accept_language=accept_language)
             auto_resume = False
             retry_failed = False
             broken = False

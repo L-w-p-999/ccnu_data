@@ -157,35 +157,34 @@ SELECT * FROM host_pauses;
 | 进程退出 | supervisor 10 分钟后重启；重启**不带** `--resume-browser --retry-failed` | — |
 | `rate_limited` / `needs_login` | 全局停批留人工 | — |
 
-## 二、浏览器指纹（v0.7：全局唯一，不再循环复用）
+## 二、浏览器指纹（v0.8：真实 Chrome 158 + macOS，语言/时区跟随出口）
 
 **默认模式（推荐，不加 `--fingerprint-json` / `--fingerprint-family`）**：每次新建浏览器调用
-`pick_fingerprint(repo)`，从数据库全局自增表 `wx_fingerprint_counter` 取序号，经
-`fingerprint_from_index(seq)` 展开成一套指纹。
+`pick_fingerprint(repo, region)`，从数据库全局自增表 `wx_fingerprint_counter` 取序号，经
+`fingerprint_from_index(seq, region)` 展开成一套指纹。
 
-- 空间 28,311,552 套（12 个维度做混合进制）；
-- 序号先经 `(48271*seq+12345) mod FP_SPACE` 打散，**相邻两次重建平均有 9/10 个可见参数不同**，不会只换 UA 版本；
-- 5 个 worker、反复重建也共享同一个计数器，因此**跨进程、跨 worker 都不会撞同一套指纹**（空间耗尽前）。
+- 与真实机器一致：UA 固定 **Chrome 158**（本机实际版本）、platform `MacIntel`、
+  mac UA 字符串；**不再伪造 WebGL**，让页面拿到真实 Apple GPU；
+- 语言/时区跟随 `--fingerprint-region`：`cn` = `zh-CN`/`Asia/Shanghai`（空间 6,912 套），
+  `us` = `en-US` + 美国 4 个时区（空间 27,648 套）；
+- 序号先经 `(48271*seq+12345) mod FP_SPACE` 打散，相邻两次重建参数差异明显；
+- 5 个 worker、反复重建共享同一个计数器，空间耗尽前不会撞同一套指纹。
 
-参数维度：
+参数维度（`cn` 默认）：
 
-1. UA 版本（Windows Chrome 141–148）
-2. Accept-Language（en-US/en-GB/en-CA/en-AU）
-3. viewport（12 种，1920×1080…1024×768）
-4. deviceScaleFactor（1/1.25/1.5/2）
-5. colorScheme（light/dark）
-6. timezone（8 个）
-7. navigator.platform（Win32）
-8. hardwareConcurrency（4/8/12/16）
-9. deviceMemory（4/8/16）
-10. screen 宽高（自动保证 ≥ viewport）
-11. colorDepth/pixelDepth（24/30）
-12. WebGL vendor/renderer（4 组）
-13. DNT 请求头（0/1）
-14. sec-ch-ua / sec-ch-ua-platform / sec-ch-ua-mobile（与 UA 同步）
+1. viewport（8 种 Mac 常见尺寸，1440×900…2560×1440）
+2. deviceScaleFactor（2/1.5/1）
+3. colorScheme（light/dark）
+4. timezone（区域决定）
+5. hardwareConcurrency（8/10/12）
+6. deviceMemory（8/16）
+7. screen 宽高（自动保证 ≥ viewport）
+8. colorDepth/pixelDepth（24/30）
+9. DNT 请求头（0/1）
+10. sec-ch-ua / sec-ch-ua-platform / sec-ch-ua-mobile（与 UA、platform 同步）
 
-`--fingerprint-family N` 仅用于对照实验（N 套在进程内循环）；实测 5 个 worker 各带同一 family
-的不同 seed，重建几轮后会互相撞指纹（29 个会话只有 12 套指纹），**正常爬取不要再用**。
+`--fingerprint-family N` 仅用于对照实验（Windows 141–148 的旧极端族）；实测多 worker
+共用 family 会撞指纹，**正常爬取不要再用**。
 
 **每次新建浏览器写入 `wx_browser_sessions(profile, fingerprint, created)`**，可直接统计各指纹的使用次数与重建频率。
 
@@ -195,7 +194,7 @@ SELECT * FROM host_pauses;
 CCNU_ACCOUNT_IDS='["<WXA-ID>", …]' caffeinate -dimsu -i python3.14 -X utf8 -u tools/ccnu_wechat_datax.py fetch \
   --config data/ccnu_wechat_datax/single-account-test/config-ccnu-main.json \
   --names <名单.json> --browser-limit 6000 --verify-wait 5 --article-timeout 20 \
-  --shard 1/0 --profile /tmp/<worker> \
+  --shard 1/0 --profile /tmp/<worker> --fingerprint-region cn \
   --proxy "http://<user>:<pass>@<ip>:<port>" \
   --proxy-api "<巨量提取链接>" --proxy-auth "<trade_no>:<apikey>"
 ```

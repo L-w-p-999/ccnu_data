@@ -38,7 +38,8 @@ async function createWorker(options,providedContext){
    const v=String(fp.ua_version);
    headers['sec-ch-ua']=`"Chromium";v="${v}", "Google Chrome";v="${v}", "Not-A.Brand";v="99"`;
    headers['sec-ch-ua-mobile']='?0';
-   headers['sec-ch-ua-platform']='"Windows"';
+   const plat=fp.platform==='MacIntel'?'macOS':(fp.platform==='Win32'?'Windows':String(fp.platform||''));
+   headers['sec-ch-ua-platform']=`"${plat}"`;
   }
   if(Object.keys(headers).length)launchOptions.extraHTTPHeaders=headers;
   if(options.proxy&&typeof options.proxy==='object'&&typeof options.proxy.server==='string'&&options.proxy.server){

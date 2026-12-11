@@ -101,23 +101,78 @@ def generate_fingerprint_family(count=8, seed=0):
     return members
 
 
+FP_UA_LIST = [141, 142, 143, 144, 145, 146, 147, 148]
+FP_LANG_LIST = ['en-US,en;q=0.9', 'en-GB,en;q=0.8', 'en-CA,en;q=0.7', 'en-AU,en;q=0.6']
+FP_VIEW_LIST = [[1920, 1080], [2560, 1440], [1600, 900], [1366, 768], [1536, 864],
+                [1680, 1050], [1280, 800], [1440, 900], [1360, 1024], [1728, 1117],
+                [2880, 1800], [1024, 768]]
+FP_SCALE_LIST = [2, 1.5, 1.25, 1]
+FP_SCHEME_LIST = ['dark', 'light']
+FP_TZ_LIST = ['America/New_York', 'America/Los_Angeles', 'America/Chicago', 'Europe/London',
+              'America/Toronto', 'Australia/Sydney', 'Asia/Tokyo', 'Europe/Berlin']
+FP_CORE_LIST = [4, 8, 12, 16]
+FP_MEM_LIST = [4, 8, 16]
+FP_GPU_LIST = [
+    ('Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
+    ('Google Inc. (Intel)', 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
+    ('Google Inc. (AMD)', 'ANGLE (AMD, AMD Radeon RX 580 Direct3D11 vs_5_0 ps_5_0, D3D11)'),
+    ('Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)'),
+]
+FP_SCREEN_LIST = [[2560, 1440], [1920, 1080], [1600, 900], [1366, 768]]
+FP_DEPTH_LIST = [24, 30]
+FP_DNT_LIST = [0, 1]
+
+
+FP_SPACE = 8 * 4 * 12 * 4 * 2 * 8 * 4 * 3 * 4 * 4 * 2 * 3  # 9,437,184
+
+
+def fingerprint_from_index(n):
+    """按混合进制把全局序号展开成一套指纹。
+
+    先用与空间互质的线性同余打散序号，否则相邻序号只差 UA 版本一个参数；
+    打散后相邻浏览器在大多数维度上都不同，且 seq < FP_SPACE 时不会重复。
+    """
+    n = (48271 * (n % FP_SPACE) + 12345) % FP_SPACE
+    dims = [FP_UA_LIST, FP_LANG_LIST, FP_VIEW_LIST, FP_SCALE_LIST, FP_SCHEME_LIST, FP_TZ_LIST,
+            FP_CORE_LIST, FP_MEM_LIST, FP_GPU_LIST, FP_SCREEN_LIST, FP_DEPTH_LIST, FP_DNT_LIST]
+    parts = []
+    for dim in dims:
+        parts.append(dim[n % len(dim)])
+        n //= len(dim)
+    ua, lang, viewport, scale, scheme, tz, cores, mem, gpu, screen, depth, dnt = parts
+    vendor, renderer = gpu
+    screen_w = max(int(screen[0]), int(viewport[0]))
+    screen_h = max(int(screen[1]), int(viewport[1]))
+    return {
+        'user_agent': (f'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                       f'(KHTML, like Gecko) Chrome/{ua}.0.0.0 Safari/537.36'),
+        'ua_version': ua,
+        'accept_language': lang,
+        'viewport': list(viewport),
+        'device_scale_factor': scale,
+        'color_scheme': scheme,
+        'locale': 'en-US',
+        'timezone': tz,
+        'platform': 'Win32',
+        'hardware_concurrency': cores,
+        'device_memory': mem,
+        'screen_width': screen_w,
+        'screen_height': screen_h,
+        'color_depth': depth,
+        'webgl_vendor': vendor,
+        'webgl_renderer': renderer,
+        'dnt': dnt,
+    }
+
+
 def pick_fingerprint(repo):
-    """挑一个使用次数最少的指纹并记录，保证每次新建浏览器尽量不与之前重复。"""
+    """用全局自增序号生成指纹：每个新建浏览器都拿到此前没用过的组合。"""
     with repo.db:
-        repo.db.execute('CREATE TABLE IF NOT EXISTS wx_browser_fingerprints('
-                        'key TEXT PRIMARY KEY, used INTEGER NOT NULL DEFAULT 0, last REAL NOT NULL DEFAULT 0)')
-    used = {r['key']: r['used'] for r in repo.store.rows('SELECT key, used FROM wx_browser_fingerprints')}
-    best = None
-    for fp in fingerprint_candidates():
-        key = fingerprint_key(fp)
-        count = used.get(key, 0)
-        if best is None or count < best[0]:
-            best = (count, key, fp)
-    count, key, fp = best
-    with repo.db:
-        repo.db.execute('INSERT INTO wx_browser_fingerprints(key,used,last) VALUES(?,1,?) '
-                        'ON CONFLICT(key) DO UPDATE SET used=used+1,last=excluded.last', (key, time.time()))
-    return fp
+        repo.db.execute('CREATE TABLE IF NOT EXISTS wx_fingerprint_counter(id INTEGER PRIMARY KEY CHECK (id=1), value INTEGER NOT NULL)')
+        repo.db.execute('INSERT OR IGNORE INTO wx_fingerprint_counter(id,value) VALUES(1,0)')
+        repo.db.execute('UPDATE wx_fingerprint_counter SET value=value+1 WHERE id=1')
+    seq = repo.db.execute('SELECT value FROM wx_fingerprint_counter WHERE id=1').fetchone()[0]
+    return fingerprint_from_index(seq)
 
 
 class BrowserSession:

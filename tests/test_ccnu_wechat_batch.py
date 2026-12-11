@@ -763,12 +763,12 @@ class ExplicitResumeTests(unittest.TestCase):
         self.assertEqual(len(session.seen), len(set(session.seen)))
 
     def test_fingerprint_picker_never_repeats_until_pool_exhausted(self):
-        from ccnu_wechat.browser_batch import pick_fingerprint, fingerprint_key
-        keys = [fingerprint_key(pick_fingerprint(self.repo)) for _ in range(5)]
-        self.assertEqual(len(keys), len(set(keys)), '前 5 次新建浏览器应使用不同指纹')
-        # 使用次数应记入数据库
-        used = sum(r['used'] for r in self.store.rows('SELECT used FROM wx_browser_fingerprints'))
-        self.assertEqual(used, 5)
+        from ccnu_wechat.browser_batch import pick_fingerprint, fingerprint_signature
+        keys = [fingerprint_signature(pick_fingerprint(self.repo)) for _ in range(200)]
+        self.assertEqual(len(keys), len(set(keys)), '前 200 次新建浏览器应使用不同指纹')
+        # 全局序号应持久化在数据库，跨进程/跨 worker 共享
+        seq = self.store.rows('SELECT value FROM wx_fingerprint_counter')[0]['value']
+        self.assertEqual(seq, 200)
 
     def test_session_options_carry_fingerprint(self):
         fp = {'viewport': [1366, 768], 'device_scale_factor': 1.25,

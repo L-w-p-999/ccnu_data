@@ -140,37 +140,47 @@ SELECT * FROM host_pauses;
 
 ---
 
-# v0.6 更新（2026-12-11）：指纹家族、按需换 IP、会话记录
+# v0.7 更新（2026-12-11）：全局唯一指纹、按需换 IP、会话记录
 
 ## 一、当前策略（覆盖上文旧描述）
 
 | 场景 | 动作 | 换 IP？ |
 |---|---|---|
-| 连续验证页（最近 10 次 >5 次，或连续 10 次兜底） | 关浏览器、销毁 profile、冷却 60 秒、**切指纹家族下一套**、继续抓后面的新 URL | **不换** |
+| 连续验证页（最近 10 次 >5 次，或连续 10 次兜底） | 关浏览器、销毁 profile、冷却 60 秒、**换一套全局唯一指纹**、继续抓后面的新 URL | **不换** |
 | **连续 3 次浏览器错误**（`max_consecutive_errors=3`，隧道失效） | 关浏览器、销毁 profile、冷却 60 秒、**调提取 API 换 IP**、重建、重试失败项 | **换** |
 | 单 URL 验证满 3 次 | 标记 `cooldown`，写入 `wx_url_cooldown` 冷却 6 小时 | 不换 |
 | 进程退出 | supervisor 10 分钟后重启；重启**不带** `--resume-browser --retry-failed` | — |
 | `rate_limited` / `needs_login` | 全局停批留人工 | — |
 
-## 二、浏览器指纹（每次重建换一套，相邻至少差 15 项）
+## 二、浏览器指纹（v0.7：全局唯一，不再循环复用）
 
-`generate_fingerprint_family(N, seed)` 生成 N 套，参数：
+**默认模式（推荐，不加 `--fingerprint-json` / `--fingerprint-family`）**：每次新建浏览器调用
+`pick_fingerprint(repo)`，从数据库全局自增表 `wx_fingerprint_counter` 取序号，经
+`fingerprint_from_index(seq)` 展开成一套指纹。
+
+- 空间 28,311,552 套（12 个维度做混合进制）；
+- 序号先经 `(48271*seq+12345) mod FP_SPACE` 打散，**相邻两次重建平均有 9/10 个可见参数不同**，不会只换 UA 版本；
+- 5 个 worker、反复重建也共享同一个计数器，因此**跨进程、跨 worker 都不会撞同一套指纹**（空间耗尽前）。
+
+参数维度：
 
 1. UA 版本（Windows Chrome 141–148）
 2. Accept-Language（en-US/en-GB/en-CA/en-AU）
-3. viewport（1920×1080…1366×768）
+3. viewport（12 种，1920×1080…1024×768）
 4. deviceScaleFactor（1/1.25/1.5/2）
 5. colorScheme（light/dark）
-6. timezone（NY/LA/Chicago/London/Toronto/Sydney）
+6. timezone（8 个）
 7. navigator.platform（Win32）
 8. hardwareConcurrency（4/8/12/16）
 9. deviceMemory（4/8/16）
-10. screen 宽高
+10. screen 宽高（自动保证 ≥ viewport）
 11. colorDepth/pixelDepth（24/30）
-12. WebGL vendor
-13. WebGL renderer
-14. DNT 请求头
-15. sec-ch-ua / sec-ch-ua-platform / sec-ch-ua-mobile（与 UA 同步）
+12. WebGL vendor/renderer（4 组）
+13. DNT 请求头（0/1）
+14. sec-ch-ua / sec-ch-ua-platform / sec-ch-ua-mobile（与 UA 同步）
+
+`--fingerprint-family N` 仅用于对照实验（N 套在进程内循环）；实测 5 个 worker 各带同一 family
+的不同 seed，重建几轮后会互相撞指纹（29 个会话只有 12 套指纹），**正常爬取不要再用**。
 
 **每次新建浏览器写入 `wx_browser_sessions(profile, fingerprint, created)`**，可直接统计各指纹的使用次数与重建频率。
 
@@ -181,11 +191,11 @@ CCNU_ACCOUNT_IDS='["<WXA-ID>", …]' caffeinate -dimsu -i python3.14 -X utf8 -u 
   --config data/ccnu_wechat_datax/single-account-test/config-ccnu-main.json \
   --names <名单.json> --browser-limit 6000 --verify-wait 5 --article-timeout 20 \
   --shard 1/0 --profile /tmp/<worker> \
-  --fingerprint-family 8 \
   --proxy "http://<user>:<pass>@<ip>:<port>" \
   --proxy-api "<巨量提取链接>" --proxy-auth "<trade_no>:<apikey>"
 ```
 
+- **不要加指纹参数**：默认走全局唯一指纹；
 - 首次启动可加 `--resume-browser --retry-failed` 把历史验证页/超时重置重试；**后续重启不要带**；
 - 每个 worker 用不相交的公众号分组，`--shard 1/0` 跳过采集锁；
 - 直连 worker 去掉三个 `--proxy*` 参数即可。

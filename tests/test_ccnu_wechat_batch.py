@@ -527,7 +527,7 @@ class ParallelTests(unittest.TestCase):
                    URL2: {'status': 'needs_verification', 'url': URL2, 'http_status': 200, 'detail': '验证'}}
         session = self.factory(replies)
         result = fetch_batch(self.repo, self.root/'articles', limit=1000, session_factory=session,
-                             max_verification_skips=1)
+                             max_verification_skips=2)
         self.assertEqual(session.seen, [URL1, URL2])
         self.assertEqual(result['status'], 'paused')
         self.assertTrue(self.store.is_paused('mp.weixin.qq.com'))
@@ -764,6 +764,22 @@ class ExplicitResumeTests(unittest.TestCase):
             fetch_batch(self.repo, self.root/'articles', limit=1, max_verification_skips=10,
                         max_verification_attempts=3, session_factory=self.factory(replies))
         self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'], 'cooldown')
+
+    def test_five_consecutive_verifications_rotate_browser(self):
+        urls = [f'https://mp.weixin.qq.com/s/v{i}' for i in range(7)]
+        replies = {}
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+            replies[u] = {'status': 'needs_verification', 'url': u, 'http_status': 200}
+        session = self.factory(replies)
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=20, verification_rotate=True,
+                                 verification_window=10, verification_window_max=10,
+                                 max_verification_skips=5, max_verification_attempts=100,
+                                 session_factory=session)
+        self.assertEqual(result['status'], 'rotate')
+        self.assertEqual(result['stop_reason'], 'verification_rotate')
+        self.assertEqual(len(session.seen), 5)
 
     def test_rotation_does_not_requeue_verification_urls(self):
         urls = [f'https://mp.weixin.qq.com/s/r{i}' for i in range(4)]

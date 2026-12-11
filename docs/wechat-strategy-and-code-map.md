@@ -12,12 +12,12 @@
 
 ## 一、策略总览（一句话）
 
-**每个出口 IP 独立 3.5 秒节流；每 worker 一个浏览器；连续 10 次验证换 profile、第二轮换 IP；连续 5 次浏览器错误立即换 IP 并重试。**
+**每个出口 IP 独立 3.5 秒节流；每 worker 一个浏览器；最近 10 次里验证超过 5 次或连续 5 次验证就换 profile，第二轮换 IP；连续 5 次浏览器错误立即换 IP 并重试。**
 
 | 场景 | 动作 | 冷却 | 换 IP |
 |---|---|---|---|
 | **最近 10 次请求里验证页超过 5 次** | 关浏览器、销毁 profile、重建、失败项重试 | 60 秒 | **立即换** |
-| 连续 10 次验证页（兜底规则） | 关浏览器、销毁 profile、重建 | 60 秒 | 第 1 次不换；第 2 次换（此后每 2 次换一次） |
+| 连续 5 次验证页（兜底规则，当前配置） | 关浏览器、销毁 profile、重建 | 60 秒 | 第 1 次不换；第 2 次换（此后每 2 次换一次） |
 | 连续 5 次浏览器错误（如 `ERR_TUNNEL_CONNECTION_FAILED`） | 关浏览器、销毁 profile、重建、失败项重新入队 | 60 秒 | **立即换** |
 | `rate_limited` / `needs_login` | 写全局 `host_pauses`，全部停批 | — | 留人工 |
 | 单篇超时（默认 20 秒） | 标 `timeout`，下一篇 | — | — |
@@ -78,7 +78,7 @@ fetch_batch() 逐篇循环
 | `min_gap_seconds` | 3.5 | 每个出口 IP 的最小请求间隔 |
 | `verify_wait_seconds` | 5 | 验证页等待秒数，超时切下一篇 |
 | `verification_window` / `verification_window_max` | 10 / 5 | 最近 10 次请求中验证 >5 次 → 立即换 IP |
-| `max_verification_skips` | 10 | 连续验证兜底阈值（窗口规则通常先触发） |
+| `max_verification_skips` | 5 | 连续验证达到该次数即轮换（窗口规则也常先触发） |
 | `verification_cooldown_seconds` | 60 | 验证轮换冷却 |
 | `verification_retries` | 1000 | 轮换次数上限（实际由 restart_cap 约束） |
 | `crash_cooldown_seconds` | 60 | 浏览器错误轮换冷却 |
@@ -151,7 +151,7 @@ SELECT * FROM host_pauses;
 
 | 场景 | 动作 | 换 IP？ |
 |---|---|---|
-| 连续验证页（最近 10 次 >5 次，或连续 10 次兜底） | 关浏览器、销毁 profile、冷却 60 秒、**换一套全局唯一指纹**、继续抓后面的新 URL | **不换** |
+| 连续验证页（最近 10 次 >5 次，或连续 5 次兜底） | 关浏览器、销毁 profile、冷却 60 秒、**换一套全局唯一指纹**、继续抓后面的新 URL | **不换** |
 | **连续 3 次浏览器错误**（`max_consecutive_errors=3`，隧道失效） | 关浏览器、销毁 profile、冷却 60 秒、**调提取 API 换 IP**、重建、重试失败项 | **换** |
 | 单 URL 验证满 3 次 | 标记 `cooldown`，写入 `wx_url_cooldown` 冷却 6 小时 | 不换 |
 | 进程退出 | supervisor 10 分钟后重启；重启**不带** `--resume-browser --retry-failed` | — |

@@ -488,7 +488,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 consecutive_verifications += 1
                 stats['failed'] += 1
                 stats['results'].append(result)
-                if consecutive_verifications <= max_verification_skips:
+                if consecutive_verifications < max_verification_skips:
                     if stats['status'] == 'ok':
                         stats['status'] = 'incomplete'
                     continue

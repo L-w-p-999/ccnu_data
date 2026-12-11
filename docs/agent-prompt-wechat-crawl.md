@@ -46,7 +46,7 @@
   "restart_cap_per_hour": 100,
   "blink_automation_off": true,
   "max_article_attempts": 3,
-  "max_verification_skips": 10,
+  "max_verification_skips": 5,
   "article_timeout_seconds": 8,
   "min_gap_seconds": 3.5
 }
@@ -54,7 +54,7 @@
 
 含义：
 - 全局请求间隔 3.5 秒（SQLite `requests` 表全局预约，多 worker 共享）
-- 验证页等待 5 秒后跳过，连续 10 次验证触发该 worker 的轮换（不写全局停批）
+- 验证页等待 5 秒后跳过，连续 5 次验证触发该 worker 的轮换（不写全局停批）
 - 轮换：第 1 次→关浏览器、销毁 profile、冷却 60 秒、同 IP 新 profile；
   第 2 次→再调用 `--proxy-api` 提取新 IP 继续（之后每两轮换一次 IP）
 - 单篇超时 8 秒（走代理时建议 CLI 覆盖为 20 秒）

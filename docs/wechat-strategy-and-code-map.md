@@ -137,3 +137,77 @@ SELECT * FROM host_pauses;
 - 4 个 worker（3 代理 + 1 直连）实测 19–22.5 次/分钟；理论上限 4×17=68，受页面加载与验证率限制；
 - 16 GB / 8 核机器最多 4–5 个有头 worker；
 - 动态代理 IP 会过期；5 连错自动换 IP 依赖 `--proxy-api` 可用且白名单已放行。
+
+---
+
+# v0.6 更新（2026-12-11）：指纹家族、按需换 IP、会话记录
+
+## 一、当前策略（覆盖上文旧描述）
+
+| 场景 | 动作 | 换 IP？ |
+|---|---|---|
+| 连续验证页（最近 10 次 >5 次，或连续 10 次兜底） | 关浏览器、销毁 profile、冷却 60 秒、**切指纹家族下一套**、继续抓后面的新 URL | **不换** |
+| **连续 3 次浏览器错误**（`max_consecutive_errors=3`，隧道失效） | 关浏览器、销毁 profile、冷却 60 秒、**调提取 API 换 IP**、重建、重试失败项 | **换** |
+| 单 URL 验证满 3 次 | 标记 `cooldown`，写入 `wx_url_cooldown` 冷却 6 小时 | 不换 |
+| 进程退出 | supervisor 10 分钟后重启；重启**不带** `--resume-browser --retry-failed` | — |
+| `rate_limited` / `needs_login` | 全局停批留人工 | — |
+
+## 二、浏览器指纹（每次重建换一套，相邻至少差 15 项）
+
+`generate_fingerprint_family(N, seed)` 生成 N 套，参数：
+
+1. UA 版本（Windows Chrome 141–148）
+2. Accept-Language（en-US/en-GB/en-CA/en-AU）
+3. viewport（1920×1080…1366×768）
+4. deviceScaleFactor（1/1.25/1.5/2）
+5. colorScheme（light/dark）
+6. timezone（NY/LA/Chicago/London/Toronto/Sydney）
+7. navigator.platform（Win32）
+8. hardwareConcurrency（4/8/12/16）
+9. deviceMemory（4/8/16）
+10. screen 宽高
+11. colorDepth/pixelDepth（24/30）
+12. WebGL vendor
+13. WebGL renderer
+14. DNT 请求头
+15. sec-ch-ua / sec-ch-ua-platform / sec-ch-ua-mobile（与 UA 同步）
+
+**每次新建浏览器写入 `wx_browser_sessions(profile, fingerprint, created)`**，可直接统计各指纹的使用次数与重建频率。
+
+## 三、启动命令（当前可用模板）
+
+```sh
+CCNU_ACCOUNT_IDS='["<WXA-ID>", …]' caffeinate -dimsu -i python3.14 -X utf8 -u tools/ccnu_wechat_datax.py fetch \
+  --config data/ccnu_wechat_datax/single-account-test/config-ccnu-main.json \
+  --names <名单.json> --browser-limit 6000 --verify-wait 5 --article-timeout 20 \
+  --shard 1/0 --profile /tmp/<worker> \
+  --fingerprint-family 8 \
+  --proxy "http://<user>:<pass>@<ip>:<port>" \
+  --proxy-api "<巨量提取链接>" --proxy-auth "<trade_no>:<apikey>"
+```
+
+- 首次启动可加 `--resume-browser --retry-failed` 把历史验证页/超时重置重试；**后续重启不要带**；
+- 每个 worker 用不相交的公众号分组，`--shard 1/0` 跳过采集锁；
+- 直连 worker 去掉三个 `--proxy*` 参数即可。
+
+## 四、看门狗语义（supervisor 里的 watchdog）
+
+| 条件 | 含义 | 动作 |
+|---|---|---|
+| 本轮请求 ≥200 且 `请求数/不同 URL 数 > 3` | 同一批 URL 被反复重试（死循环） | 停 |
+| 本轮内**最近 100 次**请求 0 成功 | 当前 IP 全部失效/全验证 | 停 |
+
+两个条件都**只统计本轮开始之后**的请求（早期版本漏了这个时间下限，会被上一轮的旧记录误触发，已修）。
+
+## 五、验证页的递归回收方案（评估）
+
+**做法**：每轮结束后，把 `needs_verification` 的 URL 收集为一个集合，重置为 pending 后单独跑一轮；重复直到集合不再缩小。
+
+**结论：可行，但必须加约束**：
+
+1. 每轮只处理该集合，**每个 URL 每轮最多尝试 1 次**，不要让验证轮换把同一 URL 反复重排（这是之前死循环的根源）；
+2. 递归轮数上限（建议 5 轮）；每轮的转化率 = 本轮变成 done 的数量 / 集合大小，**转化率 < 10% 就停止**，说明剩余 URL 是结构性验证（文章本身触发风控）；
+3. 每轮开始重置该批 URL 的 `attempts`/`cooldown`，轮内仍按"3 次验证进冷却"保护；
+4. 监控 IP 提取额度：一轮 N 条验证页大约消耗 N 次请求 + N/10 次换 IP。
+
+**历史数据支持**：上一轮 00:51 停下时 `needs_verification` 894 条，12:48 用 `--resume-browser` 重跑一轮后，大部分转为 done（本轮结束时仅剩 422 条是新一轮产生的），**单轮转化率约 90%**，说明这个递归是能收敛的。

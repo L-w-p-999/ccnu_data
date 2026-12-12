@@ -154,6 +154,7 @@ SELECT * FROM host_pauses;
 | 连续验证页（最近 10 次 >5 次，或连续 5 次兜底） | 关浏览器、销毁 profile、冷却 60 秒、**换一套全局唯一指纹**、继续抓后面的新 URL | **不换** |
 | **连续 3 次浏览器错误**（`max_consecutive_errors=3`，隧道失效） | 关浏览器、销毁 profile、冷却 60 秒、**调提取 API 换 IP**、重建、重试失败项 | **换** |
 | 单 URL 验证满 3 次 | 标记 `cooldown`，写入 `wx_url_cooldown` 冷却 6 小时 | 不换 |
+| **同一会话对同一账号达到 `account_quota`（默认 50）** | 关浏览器、销毁 profile、冷却 60 秒、换新指纹，**不换 IP** | 不换 |
 | 进程退出 | supervisor 10 分钟后重启；重启**不带** `--resume-browser --retry-failed` | — |
 | `rate_limited` / `needs_login` | 全局停批留人工 | — |
 
@@ -183,7 +184,16 @@ SELECT * FROM host_pauses;
 9. DNT 请求头（0/1）
 10. sec-ch-ua / sec-ch-ua-platform / sec-ch-ua-mobile（与 UA、platform 同步）
 
-`--fingerprint-family N` 仅用于对照实验（Windows 141–148 的旧极端族）；实测多 worker
+### 账号级配额轮转（`account_quota`）
+
+- 任务按公众号轮询排列（`_round_robin_by_account`），不会把一个号的 URL 连续堆在一起；
+- 同一个浏览器会话（同一指纹 + 同一出口 IP）对同一个公众号最多尝试 `account_quota` 条，达到后
+  返回 `account_quota_rotate`：销毁 profile、冷却 60 秒、换新指纹，**不换 IP**；
+- 每次会话结束把每个账号的抓取条数写入 `wx_session_accounts(profile, fingerprint, account_id, count, created)`，
+  可直接统计“一个指纹/IP 在一个号上抓了多少”；
+- `account_quota=0` 关闭该功能，恢复旧行为；验证轮换规则仍然优先触发。
+
+**`--fingerprint-family N` 仅用于对照实验（Windows 141–148 的旧极端族）；实测多 worker
 共用 family 会撞指纹，**正常爬取不要再用**。
 
 **每次新建浏览器写入 `wx_browser_sessions(profile, fingerprint, created)`**，可直接统计各指纹的使用次数与重建频率。

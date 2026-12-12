@@ -781,6 +781,26 @@ class ExplicitResumeTests(unittest.TestCase):
         self.assertEqual(result['stop_reason'], 'verification_rotate')
         self.assertEqual(len(session.seen), 5)
 
+    def test_account_quota_rotates_after_limit_per_account(self):
+        urls = [f'https://mp.weixin.qq.com/s/aq{i}' for i in range(6)]
+        replies = {}
+        for i, u in enumerate(urls):
+            self.repo.enqueue(u, 'API', 'WXA-ONE' if i % 2 == 0 else 'WXA-TWO')
+            replies[u] = response(u, mid=str(i))
+        session = self.factory(replies)
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch(self.repo, self.root/'articles', limit=10, verification_rotate=True,
+                                 verification_window=100, verification_window_max=100,
+                                 account_quota=2, session_factory=session)
+        self.assertEqual(result['status'], 'rotate')
+        self.assertEqual(result['stop_reason'], 'account_quota_rotate')
+        self.assertEqual(len(session.seen), 4)
+        order = [self.store.rows('SELECT expected_account FROM wx_jobs WHERE url=?', (u,))[0]['expected_account']
+                 for u in session.seen]
+        self.assertEqual(order, ['WXA-ONE', 'WXA-TWO', 'WXA-ONE', 'WXA-TWO'])
+        rows = self.store.rows('SELECT account_id, count FROM wx_session_accounts ORDER BY account_id')
+        self.assertEqual([(r['account_id'], r['count']) for r in rows], [('WXA-ONE', 2), ('WXA-TWO', 2)])
+
     def test_rotation_does_not_requeue_verification_urls(self):
         urls = [f'https://mp.weixin.qq.com/s/r{i}' for i in range(4)]
         for u in urls:

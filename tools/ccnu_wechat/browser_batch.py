@@ -8,7 +8,7 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
-from collections import deque
+from collections import Counter, deque
 import tempfile
 import threading
 import time
@@ -325,6 +325,30 @@ class BrowserSession:
         self.close()
 
 
+def _round_robin_by_account(jobs):
+    """按公众号轮询排列任务，避免同一个号连续扎堆。"""
+    buckets = {}
+    order = []
+    for job in jobs:
+        aid = job['expected_account']
+        if aid not in buckets:
+            buckets[aid] = []
+            order.append(aid)
+        buckets[aid].append(job)
+    out = []
+    while order:
+        remaining = []
+        for aid in order:
+            bucket = buckets[aid]
+            out.append(bucket.pop(0))
+            if bucket:
+                remaining.append(aid)
+            else:
+                buckets.pop(aid, None)
+        order = remaining
+    return out
+
+
 def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verify_wait_seconds=0, account_ids=None, resume=False, retry_failed=False,
                 session_factory=BrowserSession, shard=None, viewport=None, blink_automation_off=False,
@@ -332,7 +356,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 verification_rotate=False, error_rotate=False, max_consecutive_errors=5,
                 verification_window=10, verification_window_max=5,
                 clear_pause_only=False, max_verification_attempts=3,
-                url_cooldown_seconds=21600, fingerprint=None, fingerprint_region='cn', user_agent=None, accept_language=None):
+                url_cooldown_seconds=21600, fingerprint=None, fingerprint_region='cn', user_agent=None,
+                accept_language=None, account_quota=0):
     """消费指定来源pending任务；失败不丢旧正文，验证停站须显式解除。
 
     多进程并行时每篇开始前检查全局停批：任一分片触发验证码/限流写入 host_pauses 后，
@@ -342,6 +367,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
         raise ValueError('limit必须为正整数')
     if not 0 <= verify_wait_seconds <= 300:
         raise ValueError('verify_wait_seconds必须为0—300秒')
+    if isinstance(account_quota, bool) or not isinstance(account_quota, int) or account_quota < 0:
+        raise ValueError('account_quota必须为非负整数')
     if isinstance(article_timeout_seconds, bool) or not isinstance(article_timeout_seconds, int) \
             or not 0 <= article_timeout_seconds <= 300:
         raise ValueError('article_timeout_seconds必须为0—300秒')
@@ -376,6 +403,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
     if repo.store.is_paused(HOST):
         return {**stats, 'status': 'paused'}
     jobs = pending()[:limit]
+    if account_quota:
+        jobs = _round_robin_by_account(jobs)
     if not jobs:
         if stats['unresolved']:
             stats['status'] = 'incomplete'
@@ -414,7 +443,13 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                               article_timeout_seconds=article_timeout_seconds, proxy=proxy,
                               fingerprint=fingerprint, user_agent=user_agent,
                               accept_language=accept_language) as session:
+        account_counts = Counter()
+        quota_hit = False
         for job in jobs:
+            account = job['expected_account']
+            if account_quota and account_counts[account] >= account_quota:
+                quota_hit = True
+                continue
             if repo.store.is_paused(HOST):
                 stats['failed'] += 1
                 stats['results'].append({'url': job['url'], 'status': 'paused_by_peer'})
@@ -422,6 +457,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 break
             url = job['url']
             stats['attempted'] += 1
+            account_counts[account] += 1
             terminal_response = None
             def runner(**kwargs):
                 nonlocal terminal_response
@@ -540,6 +576,18 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                 stats['failed'] += 1
                 stats['status'] = 'incomplete'
             stats['results'].append(result)
+    if account_counts:
+        with repo.db:
+            repo.db.execute('CREATE TABLE IF NOT EXISTS wx_session_accounts('
+                            'id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, fingerprint TEXT NOT NULL, '
+                            'account_id TEXT NOT NULL, count INTEGER NOT NULL, created REAL NOT NULL)')
+            for aid, count in account_counts.items():
+                repo.db.execute('INSERT INTO wx_session_accounts(profile,fingerprint,account_id,count,created) '
+                                'VALUES(?,?,?,?,?)',
+                                (str(profile), fingerprint_signature(fingerprint), aid, count, time.time()))
+    if account_quota and quota_hit and verification_rotate and pending() and stats['status'] in {'ok', 'incomplete'}:
+        stats['status'] = 'rotate'
+        stats['stop_reason'] = 'account_quota_rotate'
     stats['remaining'] = len(pending())
     stats['unresolved'] = unresolved()
     if stats['unresolved'] and stats['status'] == 'ok':
@@ -589,6 +637,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           verification_window=10, verification_window_max=5,
                           clear_pause_only=False, max_verification_attempts=3,
                           url_cooldown_seconds=21600, fingerprint=None, fingerprints=None, fingerprint_region='cn',
+                          account_quota=0,
                           user_agent=None, accept_language=None,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
@@ -660,7 +709,8 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                                 max_verification_attempts=max_verification_attempts,
                                 url_cooldown_seconds=url_cooldown_seconds,
                                 fingerprint=fingerprint, fingerprint_region=fingerprint_region,
-                                user_agent=user_agent, accept_language=accept_language)
+                                user_agent=user_agent, accept_language=accept_language,
+                                account_quota=account_quota)
             auto_resume = False
             retry_failed = False
             broken = False
@@ -699,9 +749,12 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                         current_proxy = candidate
                         aggregate['proxy_rotations'] = aggregate.get('proxy_rotations', 0) + 1
             else:
-                # 验证轮换只重建浏览器（换指纹），不换 IP。
-                verify_rotations += 1
-                aggregate['verification_rotations'] = verify_rotations
+                # 验证/账号配额轮换只重建浏览器（换指纹），不换 IP。
+                if reason == 'account_quota_rotate':
+                    aggregate['account_quota_rotations'] = aggregate.get('account_quota_rotations', 0) + 1
+                else:
+                    verify_rotations += 1
+                    aggregate['verification_rotations'] = verify_rotations
             continue
         if outcome == 'paused':
             reason = _pause_reason(repo)

@@ -77,6 +77,7 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   user_agent=getattr(args, 'user_agent', None),
                   accept_language=getattr(args, 'accept_language', None),
                   fingerprint_region=getattr(args, 'fingerprint_region', None) or cfg.get('fingerprint_region','cn'),
+                  account_quota=(getattr(args, 'account_quota', None) if getattr(args, 'account_quota', None) is not None else cfg.get('account_quota', 0)),
                   fingerprint=getattr(args, 'fingerprint', None),
                   max_consecutive_errors=cfg.get('max_consecutive_errors', 3))
     if args.auto_restart or cfg['auto_restart']:
@@ -156,7 +157,7 @@ def load_settings(path):
               'article_timeout_seconds':0,'max_verification_skips':0,'min_gap_seconds':3.5,
               'verification_window':10,'verification_window_max':5,
               'max_verification_attempts':3,'verification_cool_seconds':21600,
-              'max_consecutive_errors':3,'fingerprint_region':'cn'}
+              'max_consecutive_errors':3,'fingerprint_region':'cn','account_quota':0}
     defaults.update(raw)
     for k in ('db_path','accounts_path','registry_path','output_dir','names_path','pipeline_config'):
         if defaults[k]:
@@ -309,6 +310,7 @@ def main(argv=None):
     parser.add_argument('--fingerprint-json',help='对照实验：显式指定指纹对象或数组（数组时每次重建切换到下一个）')
     parser.add_argument('--fingerprint-family',type=int,help='对照实验：自动生成 N 套差异明显的极端指纹，每次重建切换一套')
     parser.add_argument('--fingerprint-region',choices=['cn','us'],help='默认指纹出口地区：cn=zh-CN/Asia/Shanghai，us=en-US/美国时区')
+    parser.add_argument('--account-quota',type=int,help='同一浏览器会话对同一公众号最多抓多少条，达到后换指纹轮转（0=关闭）')
     parser.add_argument('--proxy-auth',help='代理提取API返回IP的认证 user:pass')
     parser.add_argument('--workers',type=int,default=1,help='并行分片工作进程数；>1时每个子进程一个独立无头/有头浏览器与profile')
     parser.add_argument('--workers-by-account',action='store_true',help='按公众号并行：每个公众号一个浏览器进程（最多8个，忽略--workers）')

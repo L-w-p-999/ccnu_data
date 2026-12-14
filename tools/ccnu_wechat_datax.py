@@ -46,9 +46,22 @@ def kdl_proxy_provider(api_url, username, password, *, timeout=15, fetch=None):
     def provider():
         try:
             raw = (fetch or (lambda url: __import__('urllib.request').request.urlopen(url, timeout=timeout).read()))(api_url)
+        except Exception:
+            return None
+        ip = ''
+        try:
             payload = json.loads(raw)
             ip = payload['data']['proxy_list'][0]
         except Exception:
+            # 兼容 result_type=text&split=1：响应是逐行 ip:port 纯文本。
+            text = raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)
+            for line in text.splitlines():
+                line = line.strip()
+                host, sep, port = line.partition(':')
+                if sep and port.isdigit() and host.count('.') == 3:
+                    ip = line
+                    break
+        if not ip:
             return None
         return {'server': f'http://{ip}', 'username': username, 'password': password}
     return provider

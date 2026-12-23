@@ -120,10 +120,48 @@ class Repository:
                     continue
             if a.get("biz_id") and parsed.get("biz_id") == a["biz_id"]:
                 matches.append(a)
-            elif not a.get("biz_id") and a.get("wechat_id") and parsed.get("wechat_id") == a["wechat_id"]:
+            elif not a.get("biz_id") and parsed.get("wechat_id") in {a.get("wechat_id"), a.get("original_id")}:
+                # 页面 user_name 是 gh_ 原始 ID 时，账户记录里可能存的是自定义微信号。
                 matches.append(a)
         return matches[0] if len(matches) == 1 else None
 
+
+    def account_by_id(self, aid):
+        """按账号 ID 取回仍符合来源准入的账号元数据。"""
+        if not aid:
+            return None
+        row = self.db.execute("SELECT metadata FROM wx_accounts WHERE account_id=?", (aid,)).fetchone()
+        if not row:
+            return None
+        a = json.loads(row["metadata"])
+        return a if eligible(a) else None
+
+    def claim(self, parsed, url, resolved_url=None):
+        """认领正文归属：页面稳定身份优先，页面无法确认时按队列来源兜底。
+
+        返回 (account, claim)，claim 为 'page' / 'queue' / ''。
+        页面明确指向另一个 biz 时视为冲突，不按队列来源认领，留给离线复核。
+        """
+        resolved_url = normalize_url(resolved_url or url)
+        account = self.account(parsed)
+        job = self.db.execute("SELECT expected_account FROM wx_jobs WHERE url=?", (url,)).fetchone()
+        expected = job["expected_account"] if job else ""
+        if account:
+            if expected and account["wechat_account_id"] != expected:
+                return None, ""
+            return account, "page"
+        candidate = self.account_by_id(expected)
+        if not candidate:
+            return None, ""
+        expected_biz = candidate.get("biz_id")
+        if expected_biz and parsed.get("biz_id") and parsed["biz_id"] != expected_biz:
+            return None, ""
+        expected_original = candidate.get("original_id")
+        if expected_original and parsed.get("wechat_id") and parsed["wechat_id"] != expected_original:
+            return None, ""
+        if any(self.has_list_evidence(u, candidate) for u in {url, resolved_url}):
+            return candidate, "queue"
+        return None, ""
 
     def has_list_evidence(self, url, account):
         """列表证据：DataX 枚举，或 URL 导入包中明确归属该账号的条目。
@@ -174,10 +212,7 @@ class Repository:
                     raise ValueError('文章URL与页面稳定身份冲突')
         if not parsed["title"] or not parsed["blocks"]:
             raise ValueError("未识别到推文标题或正文载体")
-        account = self.account(parsed)
-        job = self.db.execute("SELECT * FROM wx_jobs WHERE url=?", (url,)).fetchone()
-        if job and job["expected_account"] and (not account or account["wechat_account_id"] != job["expected_account"]):
-            account = None
+        account, identity_claim = self.claim(parsed, url, resolved_url)
         alias = self.db.execute("SELECT a.* FROM wx_articles a JOIN wx_aliases b USING(doc_id) WHERE b.url=?", (url,)).fetchone()
         identity_row = self.db.execute("SELECT * FROM wx_articles WHERE identity=?", (parsed["identity"],)).fetchone()
         if alias and identity_row and alias["doc_id"] != identity_row["doc_id"]:
@@ -203,7 +238,8 @@ class Repository:
                        "organization_ids": account.get("organization_ids", []) if account else [],
                        "authority_tier": account.get("authority_tier", 3) if account else 3,
                        "org_group": account.get("org_group", "affiliated_or_media") if account else "affiliated_or_media",
-                       "content_status": status, "evidence_url": account.get("evidence_url", "") if account else ""})
+                       "content_status": status, "identity_claim": identity_claim,
+                       "evidence_url": account.get("evidence_url", "") if account else ""})
         if account:
             parsed.update({k: account.get(k) for k in ('source_selection','identity_verified','subject_verified','original_id')})
         content_hash = digest(json.dumps([parsed["title"], parsed["published"], parsed["blocks"]], sort_keys=True, ensure_ascii=False).encode())
@@ -243,7 +279,7 @@ class Repository:
         url = row["url"]
         self.db.execute("DELETE FROM fulltext WHERE url=?", (url,))
         self.db.execute("DELETE FROM documents WHERE url=?", (url,))
-        account = self.account(p)
+        account = self.account_by_id(row["account_id"]) if row["account_id"] else self.account(p)
         if account and not self.has_list_evidence(url, account):
             account = None
         if row["content_status"] in {"unverified", "pending_ocr", "deleted", "out_of_window"} or not account or not p["body"].strip() or not p["title"]:

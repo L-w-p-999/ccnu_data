@@ -8,6 +8,30 @@ const imageHosts = new Set(['mmbiz.qpic.cn','mmbiz.qlogo.cn']);
 function validArticle(value) {
   try { const u = new URL(value); return u.protocol==='https:' && u.hostname==='mp.weixin.qq.com' && !u.username && !u.password && (!u.port || u.port==='443') && /^\/s(?:\/[A-Za-z0-9_-]+)?$/.test(u.pathname); } catch { return false; }
 }
+
+// 模拟真人阅读：分段滚动、偶发回滚、鼠标移动、随机停留。仅用于正常文章页。
+async function humanRead(page, options={}){
+  if (options.human_read === false) return;
+  const rnd=(a,b)=>a+Math.random()*(b-a);
+  try{
+    const vp=page.viewportSize()||{width:1200,height:900};
+    const steps=2+Math.floor(Math.random()*5); // 2-6 段
+    for(let i=0;i<steps;i++){
+      const dy=Math.round(rnd(220,900));
+      await page.mouse.move(Math.round(rnd(80,vp.width-80)), Math.round(rnd(80,vp.height-80)), {steps:6+Math.floor(Math.random()*14)});
+      await page.mouse.wheel(0, dy);
+      await page.waitForTimeout(Math.round(rnd(350,1800)));
+      if(Math.random()<0.12) await page.mouse.wheel(0,-Math.round(rnd(120,380)));
+      if(Math.random()<0.08) await page.waitForTimeout(Math.round(rnd(2000,6000)));
+    }
+    if(Math.random()<0.25){
+      await page.mouse.move(Math.round(rnd(100,vp.width-100)), Math.round(rnd(100,vp.height-100)), {steps:10+Math.floor(Math.random()*20)});
+      await page.waitForTimeout(Math.round(rnd(300,900)));
+    }
+    await page.waitForTimeout(Math.round(rnd(400,1600)));
+  }catch{}
+}
+
 async function readArticle(page,options) {
     let verificationVisits=0;
     let loopUrl='';
@@ -38,7 +62,9 @@ async function readArticle(page,options) {
       if(raw.length<=32*1024*1024)responseHtml=raw.toString('utf8');
     })().catch(()=>{});
     await Promise.race([rawTask,new Promise(resolve=>setTimeout(resolve,300))]);
-    const deadline=Date.now()+(options.verify_wait_seconds||0)*1000;
+    // 验证页只给 5-8 秒随机等待，避免固定 12 秒形成节奏特征。
+    const verifyWaitMs=(options.verify_wait_seconds||0)>0?(5000+Math.random()*3000):0;
+    const deadline=Date.now()+verifyWaitMs;
     while(true) {
       if(loopUrl && !options.keep_verification_open)return {status:'needs_verification',url:loopUrl,http_status:response?.status(),
         detail:'同一文章与微信验证页循环跳转，已停止本次抓取；请排查验证资源或稍后人工重试'};
@@ -69,13 +95,13 @@ async function readArticle(page,options) {
             detail:'微信验证提示尝试太多或操作频繁，已停止抓取；请停止重复验证，等待平台限制解除后再人工重试'};
       }
       if(options.allow_media && !state.heading && !state.body && !challenge && /该内容已被发布者删除|此内容因违规无法查看|此内容暂时无法查看|此内容已被发布者删除/.test(state.visible))return {status:'deleted',url:page.url(),http_status:response?.status(),html:await page.content(),detail:'文章存在明确删除提示'};
-      if(state.heading && state.body && !challenge) return {status:'ok',url:page.url(),http_status:response?.status(),html:await page.content()};
+      if(state.heading && state.body && !challenge){await humanRead(page,options);return {status:'ok',url:page.url(),http_status:response?.status(),html:await page.content()};}
       if(!challenge && responseHtml && validArticle(state.url)){
         const parsed=await page.evaluate(html=>{
           const doc=new DOMParser().parseFromString(html,'text/html');
           return {heading:doc.querySelector('#activity-name')?.textContent?.trim(),body:doc.querySelector('#js_content')?.textContent?.trim(),media:Boolean(doc.querySelector('#js_content img, #js_content video, #js_content audio, #js_content iframe, #js_content mp-common-videosnap, #js_content mpvoice'))};
         },responseHtml);
-        if(parsed.heading && parsed.body)return {status:'ok',url:page.url(),http_status:response.status(),html:responseHtml,html_source:'response'};
+        if(parsed.heading && parsed.body){await humanRead(page,options);return {status:'ok',url:page.url(),http_status:response.status(),html:responseHtml,html_source:'response'};}
         if(options.allow_media && parsed.heading && parsed.media)return {status:'media_only',url:page.url(),http_status:response.status(),html:responseHtml,html_source:'response',detail:'文章只有图片或媒体，尚无可读正文'};
       }
       // 单篇硬上限：非验证页超过 article_timeout_seconds 仍无正文，直接返回并切下一篇。
@@ -128,11 +154,12 @@ async function collect(options) {
     if(article.html_source==='response')return {...article,images:[]};
     // 正常滚动触发正文图片懒加载，不点击推荐、登录或验证码。
     for(let i=0;i<30;i++) {
-      const end=await page.evaluate(()=>{window.scrollBy(0,700);return window.scrollY+innerHeight>=document.documentElement.scrollHeight;});
-      await page.waitForTimeout(250);
+      const dy=Math.round(380+Math.random()*520);
+      const end=await page.evaluate(d=>{window.scrollBy(0,d);return window.scrollY+innerHeight>=document.documentElement.scrollHeight;},dy);
+      await page.waitForTimeout(Math.round(150+Math.random()*550));
       if(end)break;
     }
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(Math.round(400+Math.random()*900));
     await Promise.allSettled([...inflight]);
     const html=await page.content();
     if(Buffer.byteLength(html)>32*1024*1024)throw new Error('渲染 HTML 超出 32 MiB');

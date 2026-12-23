@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime
@@ -11,6 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from ccnu_pilot.storage import Store
 from ccnu_wechat.repository import Repository,load_accounts
+from ccnu_wechat.browser_batch import ProxyQuotaExhausted
 from ccnu_wechat.datax import discover,export_mappings,load_names,discovery_status,TABS
 from ccnu_wechat.datax_client import DataXClient,DataXError
 from ccnu_wechat.source_policy import eligible
@@ -67,6 +69,76 @@ def kdl_proxy_provider(api_url, username, password, *, timeout=15, fetch=None):
     return provider
 
 
+def _juliang_extract(api_url, timeout, fetch):
+    """从单个巨量提取链接取一个 IP。额度不足抛 ProxyQuotaExhausted，其他失败返回 None。"""
+    try:
+        raw = (fetch or (lambda url: __import__('urllib.request').request.urlopen(url, timeout=timeout).read()))(api_url)
+        payload = json.loads(raw)
+    except Exception:
+        return None
+    proxies = (payload.get('data') or {}).get('proxy_list') or []
+    if proxies:
+        return {'server': f'http://{proxies[0]}'}
+    code = payload.get('code')
+    msg = str(payload.get('msg') or payload.get('message') or '')
+    if code == 408 or any(word in msg for word in ('余量', '额度', '可用')):
+        raise ProxyQuotaExhausted(msg or f'code={code}')
+    return None
+
+
+def juliangip_provider(api_url, *, timeout=15, fetch=None):
+    """巨量代理 dynamic/getips 回调：auto_white=1 时无需代理账号密码。
+
+    接口明确返回“无可用余量/额度不足”（通常是 filter=1 的唯一 IP 池耗尽）时，
+    抛 ProxyQuotaExhausted 终止本次爬取；其他网络或格式错误仍返回 None，
+    由上层保留当前代理继续抓。
+    """
+    def provider():
+        return _juliang_extract(api_url, timeout, fetch)
+    return provider
+
+
+def _next_extract_seq(db_path):
+    """多个 worker 进程共享的提取序号；SQLite 原子自增，返回从 1 开始的序号。"""
+    con = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        con.execute('PRAGMA busy_timeout=30000')
+        with con:
+            con.execute('CREATE TABLE IF NOT EXISTS wx_proxy_extract_seq('
+                        'id INTEGER PRIMARY KEY CHECK(id=1), n INTEGER NOT NULL DEFAULT 0)')
+            con.execute('INSERT INTO wx_proxy_extract_seq(id,n) VALUES(1,1) '
+                        'ON CONFLICT(id) DO UPDATE SET n=n+1')
+            return con.execute('SELECT n FROM wx_proxy_extract_seq WHERE id=1').fetchone()[0]
+    finally:
+        con.close()
+
+
+def alternating_juliangip_provider(primary_url, secondary_url, *, db_path, batch=15, timeout=15, fetch=None):
+    """两家运营商按提取次数轮换：前 batch 个用 primary，接下来 batch 个用 secondary，循环。
+
+    序号写在 db_path 的 wx_proxy_extract_seq 表里，所有 worker 进程共同计数。
+    当前链接额度不足时自动改用另一家；两家都取不到才抛 ProxyQuotaExhausted 停止。
+    """
+    if isinstance(batch, bool) or not isinstance(batch, int) or batch < 1:
+        raise ValueError('batch必须为正整数')
+    order = (primary_url, secondary_url)
+    def provider():
+        n = _next_extract_seq(db_path)
+        start = 0 if ((n - 1) // batch) % 2 == 0 else 1
+        errors = []
+        for offset in range(2):
+            try:
+                result = _juliang_extract(order[(start + offset) % 2], timeout, fetch)
+            except ProxyQuotaExhausted as exc:
+                errors.append(str(exc)); continue
+            if result:
+                return result
+        if errors:
+            raise ProxyQuotaExhausted('；'.join(errors))
+        return None
+    return provider
+
+
 def child_account_ids():
     raw = os.environ.get('CCNU_ACCOUNT_IDS', '')
     return json.loads(raw) if raw else None
@@ -91,6 +163,7 @@ def run_fetch(cfg, args, repo, account_ids, *, shard=None, viewport=None):
                   accept_language=getattr(args, 'accept_language', None),
                   fingerprint_region=getattr(args, 'fingerprint_region', None) or cfg.get('fingerprint_region','cn'),
                   account_quota=(getattr(args, 'account_quota', None) if getattr(args, 'account_quota', None) is not None else cfg.get('account_quota', 0)),
+                  rotation_min_interval_seconds=(getattr(args, 'rotation_min_interval', None) if getattr(args, 'rotation_min_interval', None) is not None else cfg.get('rotation_min_interval_seconds', 0)),
                   fingerprint=getattr(args, 'fingerprint', None),
                   max_consecutive_errors=cfg.get('max_consecutive_errors', 3))
     if args.auto_restart or cfg['auto_restart']:
@@ -170,7 +243,8 @@ def load_settings(path):
               'article_timeout_seconds':0,'max_verification_skips':0,'min_gap_seconds':3.5,
               'verification_window':10,'verification_window_max':5,
               'max_verification_attempts':3,'verification_cool_seconds':21600,
-              'max_consecutive_errors':3,'fingerprint_region':'cn','account_quota':0}
+              'max_consecutive_errors':3,'fingerprint_region':'cn','account_quota':0,
+              'rotation_min_interval_seconds':0}
     defaults.update(raw)
     for k in ('db_path','accounts_path','registry_path','output_dir','names_path','pipeline_config'):
         if defaults[k]:
@@ -324,6 +398,7 @@ def main(argv=None):
     parser.add_argument('--fingerprint-family',type=int,help='对照实验：自动生成 N 套差异明显的极端指纹，每次重建切换一套')
     parser.add_argument('--fingerprint-region',choices=['cn','us'],help='默认指纹出口地区：cn=zh-CN/Asia/Shanghai，us=en-US/美国时区')
     parser.add_argument('--account-quota',type=int,help='同一浏览器会话对同一公众号最多抓多少条，达到后换指纹轮转（0=关闭）')
+    parser.add_argument('--rotation-min-interval',type=int,help='两次换 IP 之间的最小间隔秒数；间隔内撞浏览器错误不再提取新 IP，保持当前出口继续抓（0=关闭）')
     parser.add_argument('--proxy-auth',help='代理提取API返回IP的认证 user:pass')
     parser.add_argument('--workers',type=int,default=1,help='并行分片工作进程数；>1时每个子进程一个独立无头/有头浏览器与profile')
     parser.add_argument('--workers-by-account',action='store_true',help='按公众号并行：每个公众号一个浏览器进程（最多8个，忽略--workers）')
@@ -364,10 +439,22 @@ def main(argv=None):
         args.proxy_raw = args.proxy
         args.proxy = parse_proxy(args.proxy)
         if args.proxy_api:
-            if not args.proxy_auth or ':' not in args.proxy_auth:
-                raise ValueError('--proxy-api 需要 --proxy-auth user:pass')
-            user, _, pwd = args.proxy_auth.partition(':')
-            args.proxy_provider = kdl_proxy_provider(args.proxy_api, user, pwd)
+            if 'juliangip.com' in args.proxy_api:
+                alt = os.environ.get('JULIANGIP_API_URL_ALT', '').strip()
+                if alt and 'juliangip.com' in alt:
+                    try:
+                        batch = int(os.environ.get('JULIANGIP_BATCH_SIZE', '15') or 15)
+                    except ValueError:
+                        batch = 15
+                    args.proxy_provider = alternating_juliangip_provider(
+                        args.proxy_api, alt, db_path=cfg['db_path'], batch=batch)
+                else:
+                    args.proxy_provider = juliangip_provider(args.proxy_api)
+            else:
+                if not args.proxy_auth or ':' not in args.proxy_auth:
+                    raise ValueError('--proxy-api 需要 --proxy-auth user:pass')
+                user, _, pwd = args.proxy_auth.partition(':')
+                args.proxy_provider = kdl_proxy_provider(args.proxy_api, user, pwd)
             if args.proxy is None:
                 args.proxy = args.proxy_provider()
         else:
@@ -402,6 +489,12 @@ def main(argv=None):
             return _run_one(cfg,args,names,shard=shard,viewport=viewport)
         with crawl_lock(cfg['db_path'].parent):
             return _run_one(cfg,args,names)
+    except ProxyQuotaExhausted as exc:
+        sentinel=os.environ.get('CCNU_QUOTA_SENTINEL')
+        if sentinel:
+            try:Path(sentinel).write_text(str(exc),encoding='utf-8')
+            except OSError:pass
+        print(f'代理提取额度已用尽，停止本次爬取：{exc}',file=sys.stderr);return 3
     except (ValueError,OSError,RuntimeError,DataXError) as exc:
         print(str(exc),file=sys.stderr);return 2
 

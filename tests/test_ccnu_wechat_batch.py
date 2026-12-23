@@ -13,9 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from ccnu_pilot.storage import Store
 from ccnu_wechat.repository import Repository
 try:
-    from ccnu_wechat.browser_batch import fetch_batch, fetch_batch_resilient, BrowserSession
+    from ccnu_wechat.browser_batch import (fetch_batch, fetch_batch_resilient, BrowserSession,
+                                           ProxyQuotaExhausted)
 except ImportError:
-    fetch_batch = fetch_batch_resilient = BrowserSession = None
+    fetch_batch = fetch_batch_resilient = BrowserSession = ProxyQuotaExhausted = None
 
 ACCOUNT = {'wechat_account_id': 'WXA-ONE', 'display_name': '学校发布', 'biz_id': 'ABC=',
            'organization_ids': ['ORG-ONE'], 'org_group': 'functional_office', 'authority_tier': 1,
@@ -191,6 +192,95 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(result['unresolved'], 1)
         self.assertEqual(result['attempted'], 0)
         self.assertEqual(session.starts, 0)
+
+
+    def test_page_identity_matches_original_id_when_account_has_custom_wechat_id(self):
+        gh = {**ACCOUNT, 'wechat_account_id': 'WXA-GH', 'biz_id': '', 'wechat_id': 'customname',
+              'original_id': 'gh_test123'}
+        self.repo.sync_accounts([gh])
+        self.repo.enqueue(URL1, 'API', 'WXA-GH')
+        html = response(URL1)['html'].replace('var biz="ABC=";', 'var biz="OTHERZ=";var user_name="gh_test123";')
+        result = fetch_batch(self.repo, self.root/'articles', limit=1,
+                             session_factory=self.factory({URL1: {**response(URL1), 'html': html}}))
+        self.assertEqual(result['succeeded'], 1)
+        row = self.store.rows('SELECT account_id, content_status, metadata FROM wx_articles')[0]
+        self.assertEqual(row['account_id'], 'WXA-GH')
+        self.assertEqual(row['content_status'], 'readable')
+        self.assertEqual(json.loads(row['metadata'])['identity_claim'], 'page')
+        self.assertEqual(len(self.store.rows('SELECT * FROM documents')), 1)
+
+    def test_queue_source_claims_when_page_identity_cannot_be_resolved(self):
+        queued = {**ACCOUNT, 'wechat_account_id': 'WXA-Q', 'biz_id': '', 'wechat_id': 'customname',
+                  'original_id': 'gh_other'}
+        self.repo.sync_accounts([queued])
+        self.repo.enqueue(URL1, 'API', 'WXA-Q')
+        result = fetch_batch(self.repo, self.root/'articles', limit=1,
+                             session_factory=self.factory({URL1: response(URL1)}))
+        self.assertEqual(result['succeeded'], 1)
+        row = self.store.rows('SELECT account_id, content_status, metadata FROM wx_articles')[0]
+        self.assertEqual(row['account_id'], 'WXA-Q')
+        self.assertEqual(row['content_status'], 'readable')
+        self.assertEqual(json.loads(row['metadata'])['identity_claim'], 'queue')
+        self.assertEqual(len(self.store.rows('SELECT * FROM documents')), 1)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs')[0]['status'], 'done')
+
+    def test_page_biz_conflict_is_not_claimed_from_queue(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        result = fetch_batch(self.repo, self.root/'articles', limit=1,
+                             session_factory=self.factory({URL1: response(URL1, biz='OTHER')}))
+        self.assertEqual(result['succeeded'], 0)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs')[0]['status'], 'identity_mismatch')
+        self.assertEqual(self.store.rows('SELECT * FROM documents'), [])
+
+    def test_retry_failed_does_not_requeue_identity_mismatch(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        with self.store.db:
+            self.store.db.execute("UPDATE wx_jobs SET status='identity_mismatch' WHERE url=?", (URL1,))
+        fetch_batch(self.repo, self.root/'articles', limit=1, retry_failed=True,
+                    session_factory=self.factory({}))
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'],
+                         'identity_mismatch')
+
+
+    def test_resume_does_not_requeue_url_with_archived_body(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        fetch_batch(self.repo, self.root/'articles', limit=1,
+                    session_factory=self.factory({URL1: response(URL1)}))
+        with self.store.db:
+            self.store.db.execute("UPDATE wx_jobs SET status='needs_verification' WHERE url=?", (URL1,))
+        result = fetch_batch(self.repo, self.root/'articles', limit=1, resume=True,
+                             session_factory=self.factory({}))
+        self.assertEqual(result['attempted'], 0)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'],
+                         'needs_verification')
+
+    def test_retry_failed_does_not_requeue_url_with_archived_body(self):
+        self.repo.enqueue(URL1, 'API', 'WXA-ONE')
+        fetch_batch(self.repo, self.root/'articles', limit=1,
+                    session_factory=self.factory({URL1: response(URL1)}))
+        with self.store.db:
+            self.store.db.execute("UPDATE wx_jobs SET status='timeout' WHERE url=?", (URL1,))
+        result = fetch_batch(self.repo, self.root/'articles', limit=1, retry_failed=True,
+                             session_factory=self.factory({}))
+        self.assertEqual(result['attempted'], 0)
+        self.assertEqual(self.store.rows('SELECT status FROM wx_jobs WHERE url=?', (URL1,))[0]['status'],
+                         'timeout')
+
+
+    def test_proxy_quota_exhaustion_aborts_resilient_crawl(self):
+        urls = [f'https://mp.weixin.qq.com/s/q{i}' for i in range(4)]
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        replies = {u: {'status': 'browser_error', 'url': u, 'detail': 'net::ERR_TUNNEL_CONNECTION_FAILED'}
+                   for u in urls}
+        def provider():
+            raise ProxyQuotaExhausted('当前业务无可用余量，可升级订单')
+        with patch('ccnu_wechat.browser.time.sleep'):
+            with self.assertRaises(ProxyQuotaExhausted):
+                fetch_batch_resilient(self.repo, self.root/'articles', limit=10,
+                    session_factory=self.factory(replies), error_rotate=True,
+                    max_consecutive_errors=3, proxy={'server': 'http://old:1'},
+                    proxy_provider=provider, crash_cooldown_seconds=0, sleep_fn=lambda *_: None)
 
 
 class SessionProtocolTests(unittest.TestCase):
@@ -911,6 +1001,35 @@ class ExplicitResumeTests(unittest.TestCase):
         self.assertEqual(len(calls), 1, '连续 3 次浏览器错误应换一次 IP')
         self.assertEqual(proxies[0], {'server': 'http://old:1'})
         self.assertEqual(proxies[-1], {'server': 'http://new:1'})
+
+    def test_ip_rotation_respects_min_interval_and_keeps_crawling(self):
+        urls = [f'https://mp.weixin.qq.com/s/mi{i}' for i in range(6)]
+        for u in urls:
+            self.repo.enqueue(u, 'API', 'WXA-ONE')
+        class Sess:
+            calls = 0
+            def __init__(self, proxy=None, **kw):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+            def fetch(self, url):
+                Sess.calls += 1
+                if Sess.calls <= 6:
+                    return {'status': 'browser_error', 'url': url, 'detail': 'tunnel'}
+                return response(url)
+        calls = []
+        with patch('ccnu_wechat.browser.time.sleep'):
+            result = fetch_batch_resilient(self.repo, self.root/'articles', limit=10, error_rotate=True,
+                max_consecutive_errors=3, profile=self.root/'p', session_factory=Sess,
+                proxy={'server': 'http://old:1'},
+                proxy_provider=lambda: (calls.append(1) or {'server': 'http://new:1'}),
+                crash_cooldown_seconds=0, restart_cap_per_hour=10, sleep_fn=lambda *_: None,
+                rotation_min_interval_seconds=3600)
+        self.assertEqual(len(calls), 1, '最小间隔内不应再次调用提取 API')
+        self.assertGreaterEqual(result['ip_rotation_skipped'], 1)
+        self.assertGreaterEqual(result['succeeded'], 1, '间隔内应保持当前出口继续抓，而不是停批')
 
     def test_fingerprint_family_members_differ_in_at_least_ten_params(self):
         from ccnu_wechat.browser_batch import generate_fingerprint_family

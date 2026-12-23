@@ -7,11 +7,27 @@ const {readArticle,validArticle}=require('./browser.cjs');
 const allowed=new Set(['mp.weixin.qq.com','res.wx.qq.com','res2.wx.qq.com','mmbiz.qpic.cn','mmbiz.qlogo.cn','wx.qlogo.cn']);
 const verificationHosts=new Set(['captcha.gtimg.com','t.captcha.qq.com']);
 
+async function resetProfileState(profile){
+ // 上次进程被 SIGKILL 时 Chrome 会把该 profile 记为异常退出，下次启动就弹「恢复页面」并重开旧标签；
+ // 启动前把退出标记改成正常并清掉会话文件，既去掉提示也不再恢复旧的验证页。
+ const prefs=path.join(profile,'Default','Preferences');
+ try{
+  const data=JSON.parse(await fs.readFile(prefs,'utf8'));
+  data.profile={...(data.profile||{}),exit_type:'Normal',exited_cleanly:true};
+  await fs.writeFile(prefs,JSON.stringify(data));
+ }catch(e){}
+ for(const name of ['Current Session','Current Tabs','Last Session','Last Tabs']){
+  await fs.rm(path.join(profile,'Default',name),{force:true}).catch(()=>{});
+ }
+ await fs.rm(path.join(profile,'Default','Sessions'),{recursive:true,force:true}).catch(()=>{});
+}
+
 async function createWorker(options,providedContext){
  let context=providedContext;
  if(!context){
   const profile=path.resolve(options.profile);
   await fs.mkdir(profile,{recursive:true,mode:0o700});
+  await resetProfileState(profile);
   const launchOptions={
    channel:options.channel||'chrome',headless:Boolean(options.headless),serviceWorkers:'block',
    acceptDownloads:false,timeout:30000,viewport:options.viewport&&Array.isArray(options.viewport)&&options.viewport.length===2
@@ -48,11 +64,141 @@ async function createWorker(options,providedContext){
    if(options.proxy.username)launchOptions.proxy.username=String(options.proxy.username);
    if(options.proxy.password)launchOptions.proxy.password=String(options.proxy.password);
   }
+  // 关闭崩溃恢复气泡：进程被强杀后 Chrome 会在下次启动弹「恢复页面」并重开旧标签。
+  // 关闭崩溃恢复气泡；同时禁止 WebRTC 绕过代理直连（否则页面能通过 STUN 拿到本机真实公网 IP）。
+  launchOptions.args=['--disable-session-crashed-bubble','--hide-crash-restore-bubble',
+                       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'];
   if(options.blink_automation_off===true){
    // 仅对照试验：去除 navigator.webdriver 自动化标记；其余指纹（新profile会话/视口差异）由调度器保证。
-   launchOptions.args=['--disable-blink-features=AutomationControlled'];
+   launchOptions.args.push('--disable-blink-features=AutomationControlled');
   }
   context=await chromium.launchPersistentContext(profile,launchOptions);
+  // 设备指纹噪声：canvas / audio / WebGL 都由真实硬件算出，同机多开时完全一致，
+  // 容易被关联成同一台设备。这里按会话种子加"确定性"噪声——同一画布/音频多次读取
+  // 结果一致（不一致本身就是机器人特征），不同会话之间不同；WebGL 厂商串也按会话随机。
+  const noiseSeed = Math.floor(Math.random() * 0x7fffffff);
+  await context.addInitScript((seed) => {
+   const hash32 = (data) => {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < data.length; i += 997) { h ^= data[i]; h = Math.imul(h, 16777619) >>> 0; }
+    return h >>> 0;
+   };
+   const noisify = (img) => {
+    try {
+     let h = (hash32(img.data) ^ seed) >>> 0;
+     const pixels = img.data.length >> 2;
+     for (let k = 0; k < 8 && pixels; k++) {
+      h = (Math.imul(h, 1664525) + 1013904223) >>> 0;
+      const idx = (h % pixels) * 4;
+      img.data[idx] = (img.data[idx] + ((h >>> 9) & 1 ? 1 : -1)) & 255;
+     }
+    } catch (e) {}
+    return img;
+   };
+   try {
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = function (...args) {
+     try {
+      const ctx = this.getContext('2d');
+      if (ctx && this.width && this.height) {
+       const tmp = document.createElement('canvas');
+       tmp.width = this.width; tmp.height = this.height;
+       const tctx = tmp.getContext('2d');
+       tctx.drawImage(this, 0, 0);
+       tctx.putImageData(noisify(tctx.getImageData(0, 0, tmp.width, tmp.height)), 0, 0);
+       return origToDataURL.apply(tmp, args);
+      }
+     } catch (e) {}
+     return origToDataURL.apply(this, args);
+    };
+    const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+    CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+     return noisify(origGetImageData.apply(this, args));
+    };
+   } catch (e) {}
+   try {
+    const gpus = [
+     ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)'],
+     ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)'],
+     ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)'],
+     ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)'],
+     ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)'],
+    ];
+    let h0 = (Math.imul(seed >>> 0, 2654435761) >>> 0) >>> 8;
+    const pick = gpus[h0 % gpus.length];
+    for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
+     const gl = window[name] && window[name].prototype;
+     if (!gl || !gl.getParameter) continue;
+     const orig = gl.getParameter;
+     gl.getParameter = function (p) {
+      try {
+       if (p === 37445) return pick[0];
+       if (p === 37446) return pick[1];
+      } catch (e) {}
+      return orig.call(this, p);
+     };
+    }
+   } catch (e) {}
+   try {
+    let hs = seed >>> 0;
+    const step = () => { hs = (Math.imul(hs, 1664525) + 1013904223) >>> 0; return (hs / 4294967296 - 0.5) * 2e-6; };
+    const orig = AudioBuffer.prototype.getChannelData;
+    AudioBuffer.prototype.getChannelData = function (...args) {
+     const data = orig.apply(this, args);
+     try {
+      let s2 = seed >>> 0;
+      for (let i = 0; i < data.length; i += 37) {
+       s2 = (Math.imul(s2, 1664525) + 1013904223) >>> 0;
+       data[i] = data[i] + (s2 / 4294967296 - 0.5) * 2e-6;
+      }
+     } catch (e) {}
+     return data;
+    };
+   } catch (e) {}
+  }, noiseSeed);
+
+  // 页面可通过 WebRTC/STUN 绕过代理拿到本机真实公网 IP（HTTP 代理不承载 UDP，
+  // 上面那个 policy 开关在这里不起作用）。这里在页面脚本执行前关掉 STUN 服务器
+  // 并过滤 srflx 候选，只保留 mDNS 形式的本机候选，行为等同于隐私设置下的普通浏览器。
+  await context.addInitScript(()=>{
+   try{
+    const Native=window.RTCPeerConnection||window.webkitRTCPeerConnection;
+    if(!Native||Native.__ccnuPatched)return;
+    const isSrflx=(c)=>typeof c==='string'&&/ typ srflx( |$)/.test(c);
+    const clean=(cfg)=>{
+     if(!cfg||typeof cfg!=='object')return cfg;
+     const servers=Array.isArray(cfg.iceServers)?cfg.iceServers:[];
+     const kept=servers.filter((s)=>{
+      const urls=Array.isArray(s&&s.urls)?s.urls:[s&&s.urls];
+      return urls.every((u)=>typeof u==='string'&&!/(^|:)(stuns?|turns?):/i.test(u));
+     });
+     if(kept.length===servers.length)return cfg;
+     return {...cfg,iceServers:kept};
+    };
+    const Patched=function(config,...rest){
+     const pc=new Native(clean(config),...rest);
+     const origAdd=pc.addEventListener.bind(pc);
+     pc.addEventListener=function(type,listener,opts){
+      if(type!=='icecandidate'||typeof listener!=='function')return origAdd(type,listener,opts);
+      return origAdd(type,(ev)=>{ if(ev&&ev.candidate&&isSrflx(ev.candidate.candidate))return; return listener.call(pc,ev); },opts);
+     };
+     const desc=Object.getOwnPropertyDescriptor(Native.prototype,'onicecandidate');
+     if(desc&&desc.set){
+      let handler=null;
+      Object.defineProperty(pc,'onicecandidate',{configurable:true,
+       get(){return handler;},
+       set(fn){handler=fn;desc.set.call(pc,fn?(ev)=>{ if(ev&&ev.candidate&&isSrflx(ev.candidate.candidate))return; return fn.call(pc,ev); }:null);}});
+     }
+     return pc;
+    };
+    Patched.prototype=Native.prototype;
+    try{Object.defineProperty(Patched,'name',{value:'RTCPeerConnection'});}catch(e){}
+    Patched.toString=Native.toString.bind(Native);
+    window.RTCPeerConnection=Patched;
+    if(window.webkitRTCPeerConnection)window.webkitRTCPeerConnection=Patched;
+    try{Object.defineProperty(Native,'__ccnuPatched',{value:true});}catch(e){}
+   }catch(e){}
+  });
   if(fp&&(fp.hardware_concurrency||fp.device_memory||fp.screen_width||fp.color_depth||fp.webgl_vendor)){
    await context.addInitScript((f)=>{
     const def=(obj,key,value)=>{try{Object.defineProperty(obj,key,{get:()=>value,configurable:true});}catch(e){}};

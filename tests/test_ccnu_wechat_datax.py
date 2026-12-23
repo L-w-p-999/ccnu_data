@@ -404,6 +404,53 @@ class RotationPolicyTests(unittest.TestCase):
         self.assertEqual(rotated_proxy(current, provider, 2), {'server': 'http://new:1'})
         self.assertEqual(len(calls), 1)
 
+    def test_juliang_provider_raises_when_quota_exhausted(self):
+        from ccnu_wechat_datax import juliangip_provider
+        from ccnu_wechat.browser_batch import ProxyQuotaExhausted
+        quota = ('{"code":408,"msg":"\u5f53\u524d\u4e1a\u52a1\u65e0\u53ef\u7528'
+                 '\u4f59\u91cf\uff0c\u53ef\u5347\u7ea7\u8ba2\u5355"}').encode()
+        with self.assertRaises(ProxyQuotaExhausted):
+            juliangip_provider('http://api', fetch=lambda url: quota)()
+        def boom(url):
+            raise RuntimeError('network')
+        self.assertIsNone(juliangip_provider('http://api', fetch=boom)())
+
+    def test_alternating_provider_switches_carrier_every_batch(self):
+        from ccnu_wechat_datax import alternating_juliangip_provider
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'pilot.sqlite3'
+            calls = []
+            def fetch(url):
+                calls.append('A' if 'isp=1' in url else 'B')
+                return b'{"code":200,"data":{"proxy_list":["1.2.3.4:1"]}}'
+            provider = alternating_juliangip_provider('http://x?isp=1', 'http://x?isp=3',
+                                                      db_path=db, batch=15, fetch=fetch)
+            for _ in range(31):
+                provider()
+            self.assertEqual(calls[:15], ['A'] * 15)
+            self.assertEqual(calls[15:30], ['B'] * 15)
+            self.assertEqual(calls[30], 'A')
+
+    def test_alternating_provider_falls_back_to_other_carrier(self):
+        from ccnu_wechat_datax import alternating_juliangip_provider
+        from ccnu_wechat.browser_batch import ProxyQuotaExhausted
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'pilot.sqlite3'
+            def fetch(url):
+                if 'isp=1' in url:
+                    return ('{"code":408,"msg":"\u5f53\u524d\u4e1a\u52a1\u65e0\u53ef\u7528'
+                            '\u4f59\u91cf"}').encode()
+                return b'{"code":200,"data":{"proxy_list":["5.6.7.8:1"]}}'
+            provider = alternating_juliangip_provider('http://x?isp=1', 'http://x?isp=3',
+                                                      db_path=db, batch=15, fetch=fetch)
+            self.assertEqual(provider(), {'server': 'http://5.6.7.8:1'})
+            def both(url):
+                return ('{"code":408,"msg":"\u65e0\u53ef\u7528\u4f59\u91cf"}').encode()
+            exhausted = alternating_juliangip_provider('http://x?isp=1', 'http://x?isp=3',
+                                                       db_path=db, batch=15, fetch=both)
+            with self.assertRaises(ProxyQuotaExhausted):
+                exhausted()
+
     def test_kdl_provider_parses_ip_and_auth(self):
         from ccnu_wechat_datax import kdl_proxy_provider
         provider = kdl_proxy_provider('http://api', 'u', 'p',

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import os
 import subprocess
 import time
@@ -45,7 +46,9 @@ def collect_url(repo, url, output, *, profile=None, headless=False, verify_wait_
     if isinstance(min_gap_seconds, bool) or not isinstance(min_gap_seconds, (int, float)) or not 0.5 <= min_gap_seconds <= 60:
         raise ValueError('min_gap_seconds必须为0.5—60秒')
     throttle_key = (proxy or {}).get('server') or 'direct'
-    stamp = repo.store.record_request(HOST, url, min_gap=min_gap_seconds, bucket=throttle_key)
+    # 间隔随机化：在 [base, base*1.8] 内采样，避免每次恰好 3.5 秒的固定节奏。
+    gap = min_gap_seconds * random.uniform(1.0, 1.8)
+    stamp = repo.store.record_request(HOST, url, min_gap=gap, bucket=throttle_key)
     delay = repo.store.last_request(HOST, bucket=throttle_key) - time.time()
     if delay > 0:
         time.sleep(delay)

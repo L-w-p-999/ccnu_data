@@ -19,6 +19,10 @@ from .parser import HOST, normalize_url, parse_article
 MAX_MESSAGE = 64 * 1024 * 1024
 
 
+class ProxyQuotaExhausted(Exception):
+    """代理提取接口明确返回额度/余量不足：必须停止本次爬取，不能继续用旧出口。"""
+
+
 VIEWPORTS = [(1200, 900), (1280, 800), (1366, 768), (1440, 900), (1536, 864),
              (1600, 900), (1680, 1050), (1920, 1080), (2560, 1440)]
 DEVICE_SCALES = [1, 1.25, 1.5, 2]
@@ -111,10 +115,10 @@ FP_REGIONS = {
 }
 FP_VIEW_LIST = [[1440, 900], [1512, 982], [1680, 1050], [1920, 1080], [2560, 1440],
                 [1728, 1117], [1280, 800], [1366, 768]]
-FP_SCALE_LIST = [2, 1.5, 1]
 FP_SCHEME_LIST = ['light', 'dark']
 FP_CORE_LIST = [8, 10, 12]
 FP_MEM_LIST = [8, 16]
+FP_SCALE_LIST = [2, 1.5, 1]
 FP_SCREEN_LIST = [[1440, 900], [1512, 982], [1680, 1050], [1920, 1080], [2560, 1600], [1280, 800]]
 FP_DEPTH_LIST = [24, 30]
 FP_DNT_LIST = [0, 1]
@@ -377,7 +381,7 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
     if isinstance(min_gap_seconds, bool) or not isinstance(min_gap_seconds, (int, float)) or not 0.5 <= min_gap_seconds <= 60:
         raise ValueError('min_gap_seconds必须为0.5—60秒')
     output = Path(output)
-    scope, where = _scope(account_ids, shard)
+    scope, where = _scope(account_ids, shard, _has_shard_map(repo))
     params = scope or []
     with repo.db:
         # 冷却表：同一 URL 多次验证后进入冷却，避免同一批 URL 被无限重试。
@@ -385,10 +389,14 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
         if resume:
             repo.db.execute('DELETE FROM host_pauses WHERE host=?', (HOST,))
             if not clear_pause_only:
-                repo.db.execute("UPDATE wx_jobs SET status='pending',detail='',attempts=0 WHERE status IN ('needs_verification','restricted','rate_limited','needs_login','cooldown')"+where,params)
+                # 已有正文的 URL 不再因验证状态整批回队：重抓不会产生新文档。
+                repo.db.execute("UPDATE wx_jobs SET status='pending',detail='',attempts=0 WHERE status IN ('needs_verification','restricted','rate_limited','needs_login','cooldown')"
+                                " AND url NOT IN (SELECT url FROM wx_aliases)"+where,params)
                 repo.db.execute('DELETE FROM wx_url_cooldown')
         if retry_failed:
-            repo.db.execute("UPDATE wx_jobs SET status='pending',detail='',attempts=0 WHERE status IN ('failed','timeout','unavailable','browser_error','identity_mismatch')"+where,params)
+            # identity_mismatch 是延后认领的终态，不随换 IP 整批重抓。
+            repo.db.execute("UPDATE wx_jobs SET status='pending',detail='',attempts=0 WHERE status IN ('failed','timeout','unavailable','browser_error')"
+                            " AND url NOT IN (SELECT url FROM wx_aliases)"+where,params)
         # 冷却到期的 URL 自动回到队列。
         repo.db.execute("""UPDATE wx_jobs SET status='pending', attempts=0, detail=''
             WHERE status='cooldown' AND url IN (SELECT url FROM wx_url_cooldown WHERE until<=?)""", (time.time(),))
@@ -548,10 +556,8 @@ def fetch_batch(repo, output, *, limit=1000, profile=None, headless=False,
                     repo.mark_deleted(url, raw)
                 elif result.get('status') == 'media_only':
                     parsed = parse_article(raw, result['url'])
-                    account = repo.account(parsed)
-                    if account and not repo.has_list_evidence(url, account):
-                        account = None
-                    if not account or (job['expected_account'] and account['wechat_account_id'] != job['expected_account']):
+                    account, _ = repo.claim(parsed, url, result['url'])
+                    if not account:
                         result = {**result, 'status': 'identity_mismatch'}
                         with repo.db:
                             repo.db.execute("UPDATE wx_jobs SET status='identity_mismatch',detail='媒体帖未通过来源身份核对' WHERE url=?", (url,))
@@ -602,7 +608,15 @@ def _pause_reason(repo):
     return None
 
 
-def _scope(account_ids, shard=None):
+def _has_shard_map(repo):
+    try:
+        row = repo.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_shard_assign'").fetchone()
+        return bool(row)
+    except Exception:
+        return False
+
+
+def _scope(account_ids, shard=None, shard_map=False):
     scope = list(dict.fromkeys(account_ids)) if account_ids is not None else None
     parts = []
     if scope is not None:
@@ -611,7 +625,13 @@ def _scope(account_ids, shard=None):
         count, index = shard
         if not isinstance(count, int) or not isinstance(index, int) or count < 1 or not 0 <= index < count:
             raise ValueError('shard必须为(总数,下标)，0<=下标<总数')
-        parts.append(f'(rowid % {count}) = {index}')
+        if shard_map:
+            # 已按 rowid 顺序轮转预分配（tools/ccnu_wechat_assign_shards.py）：
+            # 分配过的按表走，之后新入队的仍按取模兜底。
+            parts.append(f"(url IN (SELECT url FROM wx_shard_assign WHERE shard={index})"
+                         f" OR (url NOT IN (SELECT url FROM wx_shard_assign) AND (rowid % {count}) = {index}))")
+        else:
+            parts.append(f'(rowid % {count}) = {index}')
     where = (' AND ' + ' AND '.join(parts)) if parts else ''
     return scope, where
 
@@ -637,7 +657,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                           verification_window=10, verification_window_max=5,
                           clear_pause_only=False, max_verification_attempts=3,
                           url_cooldown_seconds=21600, fingerprint=None, fingerprints=None, fingerprint_region='cn',
-                          account_quota=0,
+                          account_quota=0, rotation_min_interval_seconds=0,
                           user_agent=None, accept_language=None,
                           sleep_fn=time.sleep, clock=time.time):
     """监督式批量采集：本地故障销毁浏览器冷却后换新配置续跑；验证码按冷却限次数；限流立即停批。
@@ -661,7 +681,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f'{name}必须为非负整数')
     output = Path(output)
-    scope, where = _scope(account_ids, shard)
+    scope, where = _scope(account_ids, shard, _has_shard_map(repo))
     params = scope or []
     def pending():
         return repo.store.rows("SELECT * FROM wx_jobs WHERE status='pending'" + where + ' ORDER BY rowid', params)
@@ -670,7 +690,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
     base_profile = Path(profile) if profile is not None else output.parent / 'wechat_browser_profile'
     aggregate = {'status': 'ok', 'attempted': 0, 'succeeded': 0, 'terminal': 0, 'failed': 0,
                  'skipped': 0, 'restarts': 0, 'verification_retries_used': 0, 'sleep_seconds': 0,
-                 'stop_reason': None}
+                 'ip_rotation_skipped': 0, 'stop_reason': None}
     restarts = []
     def rotate_from(previous):
         """换新 profile 前删除上一个 restart 目录，避免长期运行累积几十 GB 缓存。"""
@@ -683,6 +703,7 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
         return len([t for t in restarts if clock() - t <= 3600]) >= restart_cap_per_hour
     crash_left = max_crash_restarts
     verify_left = verification_retries
+    last_ip_rotation = 0.0
     current_profile = base_profile
     current_proxy = proxy
     rotations = 0
@@ -725,6 +746,14 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
             break
         if outcome == 'rotate':
             reason = stats.get('stop_reason')
+            if (reason == 'browser_error_rotate' and rotation_min_interval_seconds > 0
+                    and clock() - last_ip_rotation < rotation_min_interval_seconds):
+                # 换 IP 最小间隔：距上次换 IP 不足 N 秒时不再提取新 IP，也不重建浏览器，
+                # 保持当前出口把失败 URL 重排后继续抓，避免坏 IP 密集时反复重建烧额度。
+                aggregate['ip_rotation_skipped'] = aggregate.get('ip_rotation_skipped', 0) + 1
+                retry_failed = True
+                sleep_fn(min(crash_cooldown_seconds, 5))
+                continue
             rotations += 1
             cooldown = crash_cooldown_seconds if reason == 'browser_error_rotate' else verification_cooldown_seconds
             aggregate['sleep_seconds'] += cooldown
@@ -744,9 +773,11 @@ def fetch_batch_resilient(repo, output, *, limit=1000, profile=None, headless=Fa
                 retry_failed = True
                 aggregate['error_rotations'] = aggregate.get('error_rotations', 0) + 1
                 if proxy_provider is not None:
+                    # 额度/余量不足时由 provider 抛 ProxyQuotaExhausted，直接终止本次采集。
                     candidate = proxy_provider()
                     if candidate:
                         current_proxy = candidate
+                        last_ip_rotation = clock()
                         aggregate['proxy_rotations'] = aggregate.get('proxy_rotations', 0) + 1
             else:
                 # 验证/账号配额轮换只重建浏览器（换指纹），不换 IP。

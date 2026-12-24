@@ -1,6 +1,6 @@
-"""验证项目 .env 加载、附件暂存隔离、重名避冲突与 URL 路由入库。"""
+"""验证附件暂存隔离、重名避冲突与 URL 路由入库。"""
 
-import os
+from mysql_case import mysql
 import sys
 import tempfile
 import unittest
@@ -9,16 +9,16 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ccnu_pilot.access import Access, Response
-from ccnu_pilot.attachments import attachment_id, download_with_review, fetch_attachment
-from ccnu_pilot.browser_batch import browser_downloads
-from ccnu_pilot.ccnu_download import CCNUDownloadClient, DEFAULT_ENV_PATH, load_project_env
-from ccnu_pilot.disk_budget import DiskBudget
-from ccnu_pilot.initial_attachments import collect_attachments
-from ccnu_pilot.parse import parse_article
-from ccnu_pilot.storage import Store
+from ccnu_app.collectors.website.access import Access, Response
+from ccnu_app.collectors.website.attachments import attachment_id, download_with_review, fetch_attachment
+from ccnu_app.collectors.website.browser_batch import browser_downloads
+from ccnu_app.collectors.website.ccnu_download import CCNUDownloadClient
+from ccnu_app.collectors.website.disk_budget import DiskBudget
+from ccnu_app.collectors.website.service import collect_attachments
+from ccnu_app.collectors.website.parse import parse_article
+from ccnu_app.collectors.website.storage import Store
 
 GS_PARENT = "https://gs.ccnu.edu.cn/info/1028/6263.htm"
 GS_TARGET_URL = (
@@ -96,7 +96,7 @@ class CCNUDownloadTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name)
-        self.store = Store(self.folder / "test.db")
+        self.store = Store(mysql(self))
         self.addCleanup(self.store.close)
         # 故意使用不含扩展名的链接文字，检验入库时仍能拿到服务端原始 filename 辅助校验格式。
         html = (
@@ -110,29 +110,6 @@ class CCNUDownloadTests(unittest.TestCase):
             doc=parse_article(html, GS_PARENT),
         )
         self.key = attachment_id(GS_PARENT, GS_TARGET_URL)
-
-    def test_project_dotenv_exists_and_loads_ds_api_env(self):
-        self.assertTrue(DEFAULT_ENV_PATH.is_file(), "项目根目录应存在 .env 文件")
-        with patch.dict(os.environ, {}, clear=True):
-            loaded = load_project_env(DEFAULT_ENV_PATH)
-            self.assertIn("DEEPSEEK_API_KEY", loaded)
-            self.assertEqual("https://api.deepseek.com", os.environ["DEEPSEEK_BASE_URL"])
-
-    def test_dotenv_loader_respects_existing_env_unless_override(self):
-        env_file = self.folder / ".env"
-        env_file.write_text(
-            "# 注释行\n"
-            "DEEPSEEK_API_KEY=sk-from-dotenv # 行内注释\n"
-            'export DEEPSEEK_BASE_URL="https://api.deepseek.com"\n',
-            encoding="utf-8",
-        )
-        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-existing"}, clear=True):
-            load_project_env(env_file, override=False)
-            self.assertEqual("sk-existing", os.environ["DEEPSEEK_API_KEY"])
-            self.assertEqual("https://api.deepseek.com", os.environ["DEEPSEEK_BASE_URL"])
-
-            load_project_env(env_file, override=True)
-            self.assertEqual("sk-from-dotenv", os.environ["DEEPSEEK_API_KEY"])
 
     def test_is_target_url_matches_only_expected_gs_download_links(self):
         self.assertTrue(CCNUDownloadClient.is_target_url(GS_TARGET_URL))
@@ -209,11 +186,11 @@ class CCNUDownloadTests(unittest.TestCase):
         ])
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO host_pauses VALUES('gs.ccnu.edu.cn', ?, '验证码', '')",
+                "INSERT INTO host_pauses VALUES('gs.ccnu.edu.cn', %s, '验证码', '')",
                 (GS_TARGET_URL,),
             )
 
-        with patch("ccnu_pilot.ccnu_download.requests.Session", return_value=fake_session):
+        with patch("ccnu_app.collectors.website.ccnu_download.requests.Session", return_value=fake_session):
             result = fetch_attachment(
                 self.store,
                 self.key,
@@ -221,7 +198,7 @@ class CCNUDownloadTests(unittest.TestCase):
                 staging_dir=staging_root,
             )
         self.assertEqual("可读", result["status"])
-        self.assertEqual(1, result["version"])
+        self.assertTrue(result["saved"])
         self.assertEqual(GS_PARENT, self.store.search("研究生院临时暂存清理测试")[0]["parent_url"])
         self.assertTrue(fake_session.closed)
         # 临时目录入库后已自动清理，无残留文件。
@@ -230,7 +207,7 @@ class CCNUDownloadTests(unittest.TestCase):
         # 同名但不同 URL 的另一条附件入库时不会相互冲突。
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                 (GS_PARENT, GS_SECOND_URL, "附件1", "待正式下载渠道"),
             )
         second_key = attachment_id(GS_PARENT, GS_SECOND_URL)
@@ -241,8 +218,8 @@ class CCNUDownloadTests(unittest.TestCase):
                 content=_sample_xlsx("同名第二份附件独立入库"),
             ),
         ])
-        with patch("ccnu_pilot.ccnu_download.requests.Session", return_value=second_session), \
-             patch("ccnu_pilot.attachments.subprocess.run", side_effect=AssertionError("不应启动浏览器")):
+        with patch("ccnu_app.collectors.website.ccnu_download.requests.Session", return_value=second_session), \
+             patch("ccnu_app.collectors.website.attachments.subprocess.run", side_effect=AssertionError("不应启动浏览器")):
             row = download_with_review(self.store, second_key, staging_dir=staging_root)
         self.assertEqual(1, row["version"])
         self.assertEqual("可读", row["parse_status"])
@@ -252,7 +229,7 @@ class CCNUDownloadTests(unittest.TestCase):
         # 未命中的其他 owner URL 保持原有 Access.fetch 逻辑。
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                 (GS_PARENT, GS_OTHER_OWNER_URL, "其他栏目附件.xlsx", "待正式下载渠道"),
             )
         other_key = attachment_id(GS_PARENT, GS_OTHER_OWNER_URL)
@@ -267,7 +244,7 @@ class CCNUDownloadTests(unittest.TestCase):
         sheet = _sample_xlsx("批量补采临时目录清理词")
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO host_pauses VALUES('gs.ccnu.edu.cn', ?, '验证码', '')",
+                "INSERT INTO host_pauses VALUES('gs.ccnu.edu.cn', %s, '验证码', '')",
                 (GS_TARGET_URL,),
             )
         fake_session = _FakeSession([
@@ -277,15 +254,15 @@ class CCNUDownloadTests(unittest.TestCase):
                 content=sheet,
             ),
         ])
-        with patch("ccnu_pilot.ccnu_download.requests.Session", return_value=fake_session), \
-             patch("ccnu_pilot.initial_attachments.browser_downloads", return_value=[]):
+        with patch("ccnu_app.collectors.website.ccnu_download.requests.Session", return_value=fake_session), \
+             patch("ccnu_app.collectors.website.service.browser_downloads", return_value=[]):
             collect_attachments(self.store, DiskBudget(self.folder), lambda: None, {}, browser_batches=0)
         self.assertEqual(GS_PARENT, self.store.search("批量补采临时目录清理词")[0]["parent_url"])
         self.assertEqual([], list(self.folder.glob("ccnu-attachment-*")))
 
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                 (GS_PARENT, GS_SECOND_URL, "附件1", "待正式下载渠道"),
             )
         second_key = attachment_id(GS_PARENT, GS_SECOND_URL)
@@ -296,8 +273,8 @@ class CCNUDownloadTests(unittest.TestCase):
                 content=_sample_xlsx("浏览器批次暂存无冲突词"),
             ),
         ])
-        with patch("ccnu_pilot.ccnu_download.requests.Session", return_value=second_session), \
-             patch("ccnu_pilot.browser_batch._run_browser", side_effect=AssertionError("不应启动 Playwright")):
+        with patch("ccnu_app.collectors.website.ccnu_download.requests.Session", return_value=second_session), \
+             patch("ccnu_app.collectors.website.browser_batch._run_browser", side_effect=AssertionError("不应启动 Playwright")):
             outcomes = browser_downloads(self.store, 5, disk=DiskBudget(self.folder))
         self.assertEqual([{"attachment_id": second_key, "status": "原件已保存，可读"}], outcomes)
         self.assertEqual(GS_PARENT, self.store.search("浏览器批次暂存无冲突词")[0]["parent_url"])

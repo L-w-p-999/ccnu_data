@@ -7,28 +7,37 @@ import unittest
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
 from subprocess import CompletedProcess
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from mysql_case import mysql
 
-from ccnu_pilot.access import Access, Response
-from ccnu_pilot.attachment_batch import import_manifest, write_export_request
-from ccnu_pilot.browser_batch import browser_downloads, requeue_attachments
-from ccnu_pilot.disk_budget import DiskBudget, SpaceCheckError, SpaceLimit
-from ccnu_pilot.robots import Robots
-from ccnu_pilot.attachment_formats import (
-    Extracted, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_BYTES, extract_attachment, file_extension,
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import subprocess
+
+from ccnu_app.collectors.website.access import Access, Response, Robots
+from ccnu_app.collectors.website.attachment_batch import import_manifest, write_export_request
+from ccnu_app.collectors.website.attachment_formats import (
+    MAX_ATTACHMENT_BYTES,
+    MAX_DOCUMENT_BYTES,
+    Extracted,
+    extract_attachment,
+    file_extension,
     validate_file,
 )
-from ccnu_pilot.attachments import (
-    attachment_id, dedupe_local_attachments, fetch_attachment, fetch_external_static_attachments,
+from ccnu_app.collectors.website.attachments import (
+    attachment_id,
+    dedupe_local_attachments,
+    fetch_attachment,
+    fetch_external_static_attachments,
     import_attachment,
 )
-from ccnu_pilot.export_json import export_json
-from ccnu_pilot.parse import parse_article
-from ccnu_pilot.storage import Store
-import subprocess
+from ccnu_app.collectors.website.browser_batch import browser_downloads, requeue_attachments
+from ccnu_app.collectors.website.disk_budget import GIB, DiskBudget, SpaceCheckError, SpaceLimit
+from ccnu_app.collectors.website.parse import parse_article
+from ccnu_app.collectors.website.report import export_json
+from ccnu_app.collectors.website.storage import Store
 
 PARENT = "https://test.ccnu.edu.cn/info/1/2.htm"
 FILE_URL = "https://test.ccnu.edu.cn/system/_content/download.jsp?id=2"
@@ -39,7 +48,7 @@ class AttachmentTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name)
-        self.store = Store(self.folder / "test.db")
+        self.store = Store(mysql(self))
         self.addCleanup(self.store.close)
         html = f'<title>考核通知</title><article>考试通知正文</article><a href="{FILE_URL}">附件5：框架图.xlsx</a>'
         self.store.seed(PARENT, "本科生院")
@@ -62,11 +71,11 @@ class AttachmentTests(unittest.TestCase):
         # 旧脚本对普通缺失结果可能省略 stop，批次仍需继续并保留真实失败状态。
         outcome = {"attachment_id": self.key, "status": "无法打开父通知"}
         process = CompletedProcess([], 0, json.dumps(outcome), "")
-        with patch("ccnu_pilot.browser_batch._read_robots", return_value=(Robots(""), None)), \
-             patch("ccnu_pilot.browser_batch.subprocess.run", return_value=process):
+        with patch("ccnu_app.collectors.website.browser_batch._read_robots", return_value=(Robots(""), None)), \
+             patch("ccnu_app.collectors.website.browser_batch.subprocess.run", return_value=process):
             self.assertEqual([outcome], browser_downloads(self.store, 1))
         self.assertEqual(("无法打开父通知", 0), tuple(self.store.db.execute(
-            "SELECT status,paused FROM browser_attachment_attempts WHERE attachment_id=?", (self.key,)
+            "SELECT status,paused FROM browser_attachment_attempts WHERE attachment_id=%s", (self.key,)
         ).fetchone()))
 
     def test_browser_guard_distinguishes_budget_from_check_error(self):
@@ -79,15 +88,15 @@ class AttachmentTests(unittest.TestCase):
         for result, error_type, message in cases:
             with self.subTest(result=result):
                 process = CompletedProcess([], 0, json.dumps(result), "")
-                with patch("ccnu_pilot.browser_batch._read_robots", return_value=(Robots(""), None)), \
-                     patch("ccnu_pilot.browser_batch.subprocess.run", return_value=process), \
+                with patch("ccnu_app.collectors.website.browser_batch._read_robots", return_value=(Robots(""), None)), \
+                     patch("ccnu_app.collectors.website.browser_batch.subprocess.run", return_value=process), \
                      self.assertRaisesRegex(error_type, message):
                     browser_downloads(self.store, 1)
         self.assertEqual([], self.store.rows("SELECT * FROM browser_attachment_attempts"))
 
     def test_transient_robots_connection_error_does_not_permanently_pause_origin(self):
         cache = {}
-        with patch("ccnu_pilot.browser_batch._read_robots", return_value=(None, "robots 需复核（连接异常）")):
+        with patch("ccnu_app.collectors.website.browser_batch._read_robots", return_value=(None, "robots 需复核（连接异常）")):
             self.assertEqual([], browser_downloads(self.store, 1, rules_cache=cache))
         self.assertEqual({}, cache)
         self.assertEqual([], self.store.rows("SELECT * FROM browser_attachment_attempts"))
@@ -104,8 +113,8 @@ class AttachmentTests(unittest.TestCase):
                           "url": f"{origin}/attachment/{number}", "name": "附件"} for number in range(20))
         for workers, expected_sites in ((4, 8), (6, 12)):
             with self.subTest(workers=workers), \
-                 patch("ccnu_pilot.browser_batch.missing_originals", return_value=items), \
-                 patch("ccnu_pilot.browser_batch._run_browser", return_value=[]) as run:
+                 patch("ccnu_app.collectors.website.browser_batch.missing_originals", return_value=items), \
+                 patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]) as run:
                 browser_downloads(self.store, 60, disk=DiskBudget(self.folder), rules_cache=cache, workers=workers)
                 run.assert_called_once()
                 groups = run.call_args.args[1]
@@ -115,7 +124,29 @@ class AttachmentTests(unittest.TestCase):
                 self.assertEqual({7000}, {group["interval"] for group in groups})
                 self.assertEqual(workers, run.call_args.kwargs["workers"])
 
-    def test_new_bytes_create_version_and_replace_current_search_text(self):
+    def test_attachment_changes_requeue_only_the_corresponding_notice(self):
+        from ccnu_app.models import Article, Source
+        from ccnu_app.processing.cleaner import make_webpage_id
+        from ccnu_app.storage.repository import SqlArticles, SqlLibrary
+
+        engine = self.store.db.engine
+        articles = SqlArticles(engine)
+        articles.save(Source.WEB, [Article(make_webpage_id(url), url, "通知", "正文", "学校", "")
+                                   for url in (PARENT, PARENT + "/other")])
+        # 模拟已完成的两篇通知。首次保存附件只唤醒一篇，重复字节不能再次唤醒。
+        library = SqlLibrary(engine)
+        library.apply(Source.WEB, [], [], batch=articles.pending(Source.WEB, 2))
+        original = self._sheet("最新表格")
+        import_attachment(self.store, self.key, original)
+        rows = articles.pending(Source.WEB, 2)
+        self.assertEqual([PARENT], [r["url"] for r in rows])
+        library.apply(Source.WEB, [], [], batch=rows)
+        import_attachment(self.store, self.key, original)
+        self.assertFalse(articles.pending(Source.WEB, 2))
+        import_attachment(self.store, self.key, self._sheet("更新表格"))
+        self.assertEqual([PARENT], [r["url"] for r in articles.pending(Source.WEB, 2)])
+
+    def test_new_bytes_replace_current_search_text(self):
         first = self._sheet("统一考试框架")
         one = import_attachment(self.store, self.key, first)
         repeat = import_attachment(self.store, self.key, first)
@@ -129,8 +160,10 @@ class AttachmentTests(unittest.TestCase):
         exported = json.loads(export_json(self.store, self.folder).read_text(encoding="utf-8"))
         attachment = exported["attachments"][0]
         self.assertEqual("5", attachment["attachment_number"])
-        self.assertEqual(2, attachment["current_version"])
-        self.assertEqual([1, 2], [row["version"] for row in attachment["versions"]])
+        self.assertTrue(attachment["has_text"])
+        self.assertNotIn("versions", attachment)
+        self.assertEqual(two["sha256"], attachment["original"]["sha256"])
+        self.assertEqual(1, self.store.db.execute("SELECT COUNT(*) FROM web_attachments").fetchone()[0])
 
     def test_html_is_not_an_attachment_original_and_records_challenge(self):
         calls = []
@@ -141,7 +174,7 @@ class AttachmentTests(unittest.TestCase):
             return Response(200, "text/html", "<title>附件下载</title>请输入验证码下载附件".encode())
         result = fetch_attachment(self.store, self.key, Access(self.store, send, interval=0, total=2))
         self.assertEqual("需要官网验证", result["status"])
-        self.assertEqual([], self.store.rows("SELECT * FROM attachment_versions"))
+        self.assertEqual([], self.store.rows("SELECT * FROM web_attachments"))
         self.assertEqual([FILE_URL], [url for url in calls if not url.endswith("/robots.txt")])
         with self.assertRaisesRegex(ValueError, "文件类型"):
             import_attachment(self.store, self.key, "<html>验证码</html>".encode())
@@ -149,7 +182,7 @@ class AttachmentTests(unittest.TestCase):
     def test_invalid_unicode_preserves_original_and_indexes_readable_text(self):
         # 附件解析器偶尔会产生不成对的 Unicode 代理码位。原件仍能保存和下载。
         data = self._sheet("完整正文")
-        with patch("ccnu_pilot.attachments.extract_attachment",
+        with patch("ccnu_app.collectors.website.attachments.extract_attachment",
                    return_value=Extracted("可检索的完整正文\ud835", "可读")):
             row = import_attachment(self.store, self.key, data)
         self.assertEqual("部分可读", row["parse_status"])
@@ -197,11 +230,11 @@ class AttachmentTests(unittest.TestCase):
         http_same_url = "http://test.ccnu.edu.cn/system/_content/download.jsp?wbfileid=HTTP1"
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                 (PARENT, cross_url, "跨站静态表.xlsx", "待正式下载渠道"),
             )
             self.store.db.execute(
-                "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                 (PARENT, http_same_url, "同站HTTP附件.docx", "待正式下载渠道"),
             )
         cross_key = attachment_id(PARENT, cross_url)
@@ -223,8 +256,8 @@ class AttachmentTests(unittest.TestCase):
         self.assertEqual(PARENT, self.store.search("校友会跨站静态附件")[0]["parent_url"])
 
         # 同站 http:// 附件也纳入浏览器同源下载队列。
-        with patch("ccnu_pilot.browser_batch._read_robots", return_value=(Robots(""), None)), \
-             patch("ccnu_pilot.browser_batch._run_browser", return_value=[]) as run:
+        with patch("ccnu_app.collectors.website.browser_batch._read_robots", return_value=(Robots(""), None)), \
+             patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]) as run:
             browser_downloads(self.store, 10)
             scheduled = {task["url"] for group in run.call_args.args[1] for task in group["tasks"]}
             self.assertIn(http_same_url, scheduled)
@@ -234,19 +267,15 @@ class AttachmentTests(unittest.TestCase):
         dead_url = "https://test.ccnu.edu.cn/system/_content/download.jsp?id=4"
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                 (PARENT, second_url, "点击失败.docx", "点击后未收到文件"),
             )
             self.store.db.execute(
-                "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                 (PARENT, dead_url, "缺失文件.pdf", "官网文件不存在或获取错误"),
             )
-            self.store.db.execute("""CREATE TABLE IF NOT EXISTS browser_attachment_attempts (
-                attachment_id TEXT PRIMARY KEY, origin TEXT NOT NULL, status TEXT NOT NULL,
-                paused INTEGER NOT NULL
-            )""")
             self.store.db.executemany(
-                "INSERT INTO browser_attachment_attempts VALUES(?,?,?,?)",
+                "INSERT INTO browser_attachment_attempts VALUES(%s,%s,%s,%s)",
                 [
                     (self.key, "https://test.ccnu.edu.cn", "官网限制访问", 1),
                     (attachment_id(PARENT, second_url), "https://test.ccnu.edu.cn", "点击后未收到文件", 0),
@@ -275,7 +304,7 @@ class AttachmentTests(unittest.TestCase):
         self.assertEqual([], self.store.pauses())
 
     def test_browser_challenge_classifier_avoids_notice_false_positives_and_catches_blocks(self):
-        script = Path(__file__).resolve().parents[1] / "tools" / "ccnu_pilot" / "page_download_batch.cjs"
+        script = Path(__file__).resolve().parents[1] / "ccnu_app" / "collectors" / "website" / "page_download_batch.cjs"
         probe = """
 const { classifyChallenge, classifyHtmlResponse, sameDownloadTarget } = require(process.argv[1]);
 const assert = require("node:assert/strict");
@@ -419,14 +448,11 @@ console.log("OK");
             self.store.seed(p_url, source)
             self.store.capture({"url": p_url, "source": source}, Response(200, "text/html", b"<title>t</title><article>a</article>"))
         with self.store.db:
-            self.store.db.execute("INSERT INTO attachment_links VALUES(?,?,?,?)", (PARENT, wb_url, "原件表.xlsx", "待正式下载渠道"))
-            self.store.db.execute("INSERT INTO attachment_links VALUES(?,?,?,?)", (second_parent, http_same_url, "同站复用表.xlsx", "点击后未收到文件"))
-            self.store.db.execute("INSERT INTO attachment_links VALUES(?,?,?,?)", (cross_parent, reordered_cross_url, "跨站复用表.xlsx", "待正式下载渠道"))
-            self.store.db.execute("""CREATE TABLE IF NOT EXISTS browser_attachment_attempts (
-                attachment_id TEXT PRIMARY KEY, origin TEXT NOT NULL, status TEXT NOT NULL, paused INTEGER NOT NULL
-            )""")
+            self.store.db.execute("INSERT INTO attachment_links VALUES(%s,%s,%s,%s)", (PARENT, wb_url, "原件表.xlsx", "待正式下载渠道"))
+            self.store.db.execute("INSERT INTO attachment_links VALUES(%s,%s,%s,%s)", (second_parent, http_same_url, "同站复用表.xlsx", "点击后未收到文件"))
+            self.store.db.execute("INSERT INTO attachment_links VALUES(%s,%s,%s,%s)", (cross_parent, reordered_cross_url, "跨站复用表.xlsx", "待正式下载渠道"))
             self.store.db.execute(
-                "INSERT INTO browser_attachment_attempts VALUES(?,?,?,?)",
+                "INSERT INTO browser_attachment_attempts VALUES(%s,%s,%s,%s)",
                 (attachment_id(second_parent, http_same_url), "https://test.ccnu.edu.cn", "点击后未收到文件", 0),
             )
         src_key = attachment_id(PARENT, wb_url)
@@ -439,7 +465,7 @@ console.log("OK");
         self.assertEqual({"dry_run": False, "matched": 2, "same_host": 1, "cross_host": 1, "with_text": 2}, applied)
         # 零二进制重复：attachment_originals 仍只存一份原件。
         self.assertEqual(1, self.store.db.execute("SELECT COUNT(*) FROM attachment_originals").fetchone()[0])
-        self.assertEqual(3, self.store.db.execute("SELECT COUNT(*) FROM attachment_versions").fetchone()[0])
+        self.assertEqual(3, self.store.db.execute("SELECT COUNT(*) FROM web_attachments").fetchone()[0])
         self.assertEqual([], self.store.rows("SELECT * FROM browser_attachment_attempts"))
         hits = {row["parent_url"] for row in self.store.search("跨站去重复用验证词")}
         self.assertEqual({PARENT, second_parent, cross_parent}, hits)
@@ -455,21 +481,18 @@ console.log("OK");
             ("https://test.ccnu.edu.cn/download.jsp?id=13", "不存在.pdf", "官网文件不存在或获取错误", True, False),
         ]
         with self.store.db:
-            self.store.db.execute("""CREATE TABLE IF NOT EXISTS browser_attachment_attempts (
-                attachment_id TEXT PRIMARY KEY, origin TEXT NOT NULL, status TEXT NOT NULL, paused INTEGER NOT NULL
-            )""")
             for url, name, status, in_attempts, _ in cases:
-                self.store.db.execute("INSERT INTO attachment_links VALUES(?,?,?,?)", (PARENT, url, name, status))
+                self.store.db.execute("INSERT INTO attachment_links VALUES(%s,%s,%s,%s)", (PARENT, url, name, status))
                 if in_attempts:
                     self.store.db.execute(
-                        "INSERT INTO browser_attachment_attempts VALUES(?,?,?,?)",
+                        "INSERT INTO browser_attachment_attempts VALUES(%s,%s,%s,%s)",
                         (attachment_id(PARENT, url), "https://test.ccnu.edu.cn", status, 0),
                     )
         summary = requeue_attachments(self.store, include_upgraded=True)
         self.assertEqual(4, summary["cleared_upgraded_attempts"])
         statuses = {
             row["url"]: row["status"]
-            for row in self.store.rows("SELECT url, status FROM attachment_links WHERE parent_url=?", (PARENT,))
+            for row in self.store.rows("SELECT url, status FROM attachment_links WHERE parent_url=%s", (PARENT,))
         }
         for url, _, old_status, _, should_requeue in cases:
             self.assertEqual("待正式下载渠道" if should_requeue else old_status, statuses[url])
@@ -478,8 +501,8 @@ console.log("OK");
         gov_url = "http://www.gov.cn/files/policy2026.xlsx"
         ip_url = "http://202.114.32.200/files/internal.xlsx"
         with self.store.db:
-            self.store.db.execute("INSERT INTO attachment_links VALUES(?,?,?,?)", (PARENT, gov_url, "政策表.xlsx", "待正式下载渠道"))
-            self.store.db.execute("INSERT INTO attachment_links VALUES(?,?,?,?)", (PARENT, ip_url, "旧IP文件.xlsx", "待正式下载渠道"))
+            self.store.db.execute("INSERT INTO attachment_links VALUES(%s,%s,%s,%s)", (PARENT, gov_url, "政策表.xlsx", "待正式下载渠道"))
+            self.store.db.execute("INSERT INTO attachment_links VALUES(%s,%s,%s,%s)", (PARENT, ip_url, "旧IP文件.xlsx", "待正式下载渠道"))
         sheet = self._sheet("外部公开静态文档验证词")
         calls = []
 
@@ -501,7 +524,7 @@ console.log("OK");
         self.assertEqual(PARENT, self.store.search("外部公开静态文档验证词")[0]["parent_url"])
 
     def test_staging_space_skips_browser_cache_eperm_while_enforcing_limits_and_real_errors(self):
-        script = Path(__file__).resolve().parents[1] / "tools" / "ccnu_pilot" / "staging_space.cjs"
+        script = Path(__file__).resolve().parents[1] / "ccnu_app" / "collectors" / "website" / "staging_space.cjs"
         probe = """
 const assert = require("node:assert/strict");
 const { join } = require("node:path");
@@ -543,6 +566,14 @@ const bytes = stagingSize(root, {
 assert.equal(bytes, 5200);
 
 // 2. 非浏览器配置目录（如 incoming-0）持续出现 EPERM 时，仍应在重试耗尽后上报无法核对。
+// 独立 Node 进程内手动推进计时器。按回调次数验证停止条件，不依赖 CPU 调度速度。
+const timers = new Set();
+global.setInterval = fn => { timers.add(fn); return fn; };
+global.clearInterval = fn => timers.delete(fn);
+function checkTicks() {
+  for (let i = 0; i < 6; i++) for (const tick of timers) tick();
+  assert.equal(timers.size, 0);
+}
 let checkErr;
 let statCalls = 0;
 const stop1 = watchStaging(root, 10000, 1000, 500, failure => { checkErr = failure; }, {
@@ -557,53 +588,68 @@ const stop1 = watchStaging(root, 10000, 1000, 500, failure => { checkErr = failu
   },
 });
 
-setTimeout(() => {
-  stop1();
-  assert.equal(statCalls, 3);
-  assert.equal(checkErr?.spaceStatus, "浏览器暂存无法核对");
-  assert.match(checkErr?.spaceDetail || "", /EPERM: stat incoming/);
+checkTicks();
+stop1();
+assert.equal(statCalls, 3);
+assert.equal(checkErr?.spaceStatus, "浏览器暂存无法核对");
+assert.match(checkErr?.spaceDetail || "", /EPERM: stat incoming/);
 
-  // 3. 即使缓存文件有 EPERM，真正的空间超限（磁盘余量不足）仍必须立即触发停机。
-  let budgetErr;
-  const stop2 = watchStaging(root, 10000, 5000, 1000, failure => { budgetErr = failure; }, {
-    platform: "win32",
-    checkIntervalMs: 10,
-    maxConsecutiveFailures: 3,
-    statfsSync: () => ({ bavail: 1, bsize: 4096 }),
-    readdirSync: () => [],
-  });
-  setTimeout(() => {
-    stop2();
-    assert.deepEqual(budgetErr, { spaceStatus: "浏览器暂存达到空间预算" });
+// 3. 即使缓存文件有 EPERM，真正的空间超限（磁盘余量不足）仍必须立即触发停机。
+let budgetErr;
+const stop2 = watchStaging(root, 10000, 5000, 1000, failure => { budgetErr = failure; }, {
+  platform: "win32",
+  checkIntervalMs: 10,
+  maxConsecutiveFailures: 3,
+  statfsSync: () => ({ bavail: 1, bsize: 4096 }),
+  readdirSync: () => [],
+});
+checkTicks();
+stop2();
+assert.deepEqual(budgetErr, { spaceStatus: "浏览器暂存达到空间预算" });
 
-    // 4. 非可重试文件系统错误（如 EIO）须立即停止并保留异常。
-    let ioErr;
-    let ioCalls = 0;
-    const stop3 = watchStaging(root, 10000, 1000, 500, failure => { ioErr = failure; }, {
-      platform: "win32",
-      checkIntervalMs: 10,
-      maxConsecutiveFailures: 5,
-      statfsSync: () => {
-        ioCalls += 1;
-        throw makeErr("EIO", "statfs", "EIO: disk read failed");
-      },
-    });
-    setTimeout(() => {
-      stop3();
-      assert.equal(ioCalls, 1);
-      assert.equal(ioErr?.spaceStatus, "浏览器暂存无法核对");
-      assert.match(ioErr?.spaceDetail || "", /EIO: disk read failed/);
-      console.log("OK");
-    }, 60);
-  }, 60);
-}, 100);
+// 4. 非可重试文件系统错误（如 EIO）须立即停止并保留异常。
+let ioErr;
+let ioCalls = 0;
+const stop3 = watchStaging(root, 10000, 1000, 500, failure => { ioErr = failure; }, {
+  platform: "win32",
+  checkIntervalMs: 10,
+  maxConsecutiveFailures: 5,
+  statfsSync: () => {
+    ioCalls += 1;
+    throw makeErr("EIO", "statfs", "EIO: disk read failed");
+  },
+});
+checkTicks();
+stop3();
+assert.equal(ioCalls, 1);
+assert.equal(ioErr?.spaceStatus, "浏览器暂存无法核对");
+assert.match(ioErr?.spaceDetail || "", /EIO: disk read failed/);
+console.log("OK");
 """
         proc = subprocess.run(["node", "-e", probe, str(script)], capture_output=True, text=True, check=False)
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertEqual("OK", proc.stdout.strip())
 
+    def test_batch_respects_available_disk_after_reserves(self):
+        """空间低于满批要求时，仍需给原库日志、文档和浏览器留足暂存空间。"""
+        disk = DiskBudget(self.folder)
+        origin = "https://example.ccnu.edu.cn"
+        items = [{"attachment_id": str(n), "parent_url": f"{origin}/notice/{n}",
+                  "url": f"{origin}/attachment/{n}", "name": "附件.docx"} for n in range(10)]
+        # 单个工作线程的存储预算只允许再接纳三份附件。
+        remaining = GIB + 7 * MAX_DOCUMENT_BYTES + 3 * MAX_ATTACHMENT_BYTES
+        with patch.object(disk, "remaining", return_value=remaining), \
+                patch("ccnu_app.collectors.website.browser_batch.missing_originals", return_value=items), \
+                patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]) as run:
+            browser_downloads(self.store, 10, disk=disk, rules_cache={origin: (Robots(""), None)}, workers=1)
+            run.assert_called_once()
+            self.assertEqual(3, sum(len(group["tasks"]) for group in run.call_args.args[1]))
+
     def test_tail_few_sites_fill_full_batch_limit_and_parallel_import_commits_cleanly(self):
         # 1. 仅剩 3 个大站、4 并发槽位时，自动为大站分片填满全部 4 个浏览器槽位（合计 180 项），且同站分片不重复父页。
+        # 验证分片上限时固定可用空间。宿主机的磁盘余量不应改变这组调度断言。
+        disk = DiskBudget(self.folder)
+        self.enterContext(patch.object(disk, "remaining", return_value=40 * GIB))
         items = []
         cache = {}
         rules = Robots("")
@@ -612,9 +658,9 @@ setTimeout(() => {
             cache[origin] = (rules, None)
             items.extend({"attachment_id": f"tail-{site}-{number}", "parent_url": f"{origin}/notice/{number // 2}",
                           "url": f"{origin}/attachment/{number}", "name": "附件.docx"} for number in range(count))
-        with patch("ccnu_pilot.browser_batch.missing_originals", return_value=items), \
-             patch("ccnu_pilot.browser_batch._run_browser", return_value=[]) as run:
-            browser_downloads(self.store, 180, disk=DiskBudget(self.folder), rules_cache=cache, workers=4)
+        with patch("ccnu_app.collectors.website.browser_batch.missing_originals", return_value=items), \
+             patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]) as run:
+            browser_downloads(self.store, 180, disk=disk, rules_cache=cache, workers=4)
             run.assert_called_once()
             groups = run.call_args.args[1]
             self.assertEqual(4, len(groups))
@@ -633,16 +679,16 @@ setTimeout(() => {
              "url": f"{single_origin}/attachment/{n}", "name": "附件.docx"}
             for n in range(200)
         ]
-        with patch("ccnu_pilot.browser_batch.missing_originals", return_value=single_items), \
-             patch("ccnu_pilot.browser_batch._run_browser", return_value=[]) as run:
-            browser_downloads(self.store, 180, disk=DiskBudget(self.folder),
+        with patch("ccnu_app.collectors.website.browser_batch.missing_originals", return_value=single_items), \
+             patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]) as run:
+            browser_downloads(self.store, 180, disk=disk,
                               rules_cache={single_origin: (rules, None)}, workers=4)
             groups = run.call_args.args[1]
             self.assertEqual(3, len(groups))
             self.assertEqual([60, 60, 60], sorted(len(group["tasks"]) for group in groups))
-        with patch("ccnu_pilot.browser_batch.missing_originals", return_value=single_items), \
-             patch("ccnu_pilot.browser_batch._run_browser", return_value=[]) as run:
-            browser_downloads(self.store, 180, disk=DiskBudget(self.folder),
+        with patch("ccnu_app.collectors.website.browser_batch.missing_originals", return_value=single_items), \
+             patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]) as run:
+            browser_downloads(self.store, 180, disk=disk,
                               rules_cache={single_origin: (rules, None)}, workers=4, max_per_origin=1)
             groups = run.call_args.args[1]
             self.assertEqual(1, len(groups))
@@ -650,16 +696,16 @@ setTimeout(() => {
 
         # 3. robots 明确声明慢速 Crawl-delay (>2s) 的站点严格保持单分片，不拆分并发。
         slow_rules = Robots("User-agent: *\nCrawl-delay: 5\n")
-        with patch("ccnu_pilot.browser_batch.missing_originals", return_value=single_items), \
-             patch("ccnu_pilot.browser_batch._run_browser", return_value=[]) as run:
-            browser_downloads(self.store, 180, disk=DiskBudget(self.folder),
+        with patch("ccnu_app.collectors.website.browser_batch.missing_originals", return_value=single_items), \
+             patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]) as run:
+            browser_downloads(self.store, 180, disk=disk,
                               rules_cache={single_origin: (slow_rules, None)}, workers=4)
             groups = run.call_args.args[1]
             self.assertEqual(1, len(groups))
             self.assertEqual(5000, groups[0]["interval"])
 
         # 4. 验证同站共享熔断：当同站另一分片已触发停站时，兄弟分片立即中止且不误报未触达条目。
-        script = Path(__file__).resolve().parents[1] / "tools" / "ccnu_pilot" / "page_download_batch.cjs"
+        script = Path(__file__).resolve().parents[1] / "ccnu_app" / "collectors" / "website" / "page_download_batch.cjs"
         probe = """
 const assert = require("node:assert/strict");
 const { processOrigin } = require(process.argv[1]);
@@ -720,7 +766,7 @@ const fakeBrowser = {
         second_url = "https://test.ccnu.edu.cn/system/_content/download.jsp?id=99"
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                 (PARENT, second_url, "损坏文件.xlsx", "待正式下载渠道"),
             )
         second_key = attachment_id(PARENT, second_url)
@@ -737,8 +783,8 @@ const fakeBrowser = {
             ])
             return CompletedProcess(cmd, 0, out, "")
 
-        with patch("ccnu_pilot.browser_batch._read_robots", return_value=(Robots(""), None)), \
-             patch("ccnu_pilot.browser_batch.subprocess.run", side_effect=fake_node):
+        with patch("ccnu_app.collectors.website.browser_batch._read_robots", return_value=(Robots(""), None)), \
+             patch("ccnu_app.collectors.website.browser_batch.subprocess.run", side_effect=fake_node):
             outcomes = browser_downloads(self.store, 10, disk=DiskBudget(self.folder))
         by_id = {row["attachment_id"]: row["status"] for row in outcomes}
         self.assertEqual("原件已保存，可读", by_id[self.key])
@@ -750,21 +796,21 @@ const fakeBrowser = {
         paused_url = "https://jwc.ccnu.edu.cn/system/_content/download.jsp?urltype=news.DownloadAttachUrl&owner=2&wbfileid=JWC1"
         external_url = "https://external.example/files/policy.pdf"
         with self.store.db:
-            self.store.db.execute("INSERT INTO host_pauses VALUES('jwc.ccnu.edu.cn', ?, '验证码', '')", (paused_url,))
+            self.store.db.execute("INSERT INTO host_pauses VALUES('jwc.ccnu.edu.cn', %s, '验证码', '')", (paused_url,))
             for url, name in (
                 (cross_url, "跨子域财务附件.docx"),
                 (paused_url, "停站跨子域附件.docx"),
                 (external_url, "校外附件.pdf"),
             ):
                 self.store.db.execute(
-                    "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                    "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                     (PARENT, url, name, "待正式下载渠道"),
                 )
         cross_key = attachment_id(PARENT, cross_url)
 
         # 仅调度同源与非停站 *.ccnu.edu.cn 跨子域附件；停站目标与校外域继续排除。
-        with patch("ccnu_pilot.browser_batch._read_robots", return_value=(Robots(""), None)), \
-             patch("ccnu_pilot.browser_batch._run_browser", return_value=[]) as run:
+        with patch("ccnu_app.collectors.website.browser_batch._read_robots", return_value=(Robots(""), None)), \
+             patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]) as run:
             browser_downloads(self.store, 10)
             scheduled = {task["url"] for group in run.call_args.args[1] for task in group["tasks"]}
             self.assertIn(cross_url, scheduled)
@@ -774,11 +820,11 @@ const fakeBrowser = {
         # 跨子域附件触发验证码时，仅记录该条目状态且 paused=0，不误停父站或目标站的同源采集。
         outcome = {"attachment_id": cross_key, "status": "需要官网验证码", "stop": True}
         process = CompletedProcess([], 0, json.dumps(outcome), "")
-        with patch("ccnu_pilot.browser_batch._read_robots", return_value=(Robots(""), None)), \
-             patch("ccnu_pilot.browser_batch.subprocess.run", return_value=process):
+        with patch("ccnu_app.collectors.website.browser_batch._read_robots", return_value=(Robots(""), None)), \
+             patch("ccnu_app.collectors.website.browser_batch.subprocess.run", return_value=process):
             browser_downloads(self.store, 10)
         row = self.store.db.execute(
-            "SELECT origin, status, paused FROM browser_attachment_attempts WHERE attachment_id=?",
+            "SELECT origin, status, paused FROM browser_attachment_attempts WHERE attachment_id=%s",
             (cross_key,),
         ).fetchone()
         self.assertEqual(("https://test.ccnu.edu.cn", "需要官网验证码", 0), tuple(row))
@@ -791,7 +837,7 @@ const fakeBrowser = {
         with self.store.db:
             for url in dead_urls:
                 self.store.db.execute(
-                    "INSERT INTO attachment_links VALUES(?,?,?,?)",
+                    "INSERT INTO attachment_links VALUES(%s,%s,%s,%s)",
                     (PARENT, url, "失联旧站附件.doc", "待正式下载渠道"),
                 )
         dead_calls = []
@@ -803,20 +849,20 @@ const fakeBrowser = {
             return Robots(""), None
 
         shared_cache = {}
-        with patch("ccnu_pilot.browser_batch._read_robots", side_effect=fake_robots), \
-             patch("ccnu_pilot.browser_batch._run_browser", return_value=[]):
+        with patch("ccnu_app.collectors.website.browser_batch._read_robots", side_effect=fake_robots), \
+             patch("ccnu_app.collectors.website.browser_batch._run_browser", return_value=[]):
             browser_downloads(self.store, 10, rules_cache=shared_cache)
         self.assertEqual(1, dead_calls.count("https://dead.ccnu.edu.cn"))
         self.assertNotIn("https://dead.ccnu.edu.cn", shared_cache)
         for url in dead_urls:
             dead_row = self.store.db.execute(
-                "SELECT status, paused FROM browser_attachment_attempts WHERE attachment_id=?",
+                "SELECT status, paused FROM browser_attachment_attempts WHERE attachment_id=%s",
                 (attachment_id(PARENT, url),),
             ).fetchone()
             self.assertEqual(("robots 未取得（连接异常）", 0), tuple(dead_row))
 
         # 校内跨子域下载目标匹配校验：允许同为 *.ccnu.edu.cn 且匹配目标主机，拒绝域外或串站下载。
-        script = Path(__file__).resolve().parents[1] / "tools" / "ccnu_pilot" / "page_download_batch.cjs"
+        script = Path(__file__).resolve().parents[1] / "ccnu_app" / "collectors" / "website" / "page_download_batch.cjs"
         probe = """
 const assert = require("node:assert/strict");
 const { sameDownloadTarget } = require(process.argv[1]);

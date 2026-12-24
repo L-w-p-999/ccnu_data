@@ -1,0 +1,375 @@
+# 华师知识库 · 唯一运行配置。此文件含私密信息，请勿提交或分享。
+
+# 仅在本地文件填入密钥（建议加引号）。终端同名变量优先，留空表示未配置。
+secrets:
+  DATAXAPI_API_KEY: ''  # 公众号文章接口按请求计费。留空时公众号任务跳过联网。
+  DASHSCOPE_API_KEY: ''  # 百炼语义加工、批处理与附件 OCR
+  MYSQL_PASSWORD: ''  # 仅填写应用数据库账号的密码，勿将密码写入连接地址
+
+# 运行与存储。路径相对项目根目录，调度间隔单位为秒。
+application:
+  database: mysql://ccnu_app@127.0.0.1:13306/ccnu_live  # 本地 MySQL，格式为 mysql://用户@主机:端口/库名
+  outputs: outputs
+  batch_size: 500
+  poll_seconds: 5
+  max_attempts: 3
+  backoff_seconds: 30
+  # 两个渠道分别调度、重试。首次启动先登记周期，到期才联网，可通过 run 单独执行。
+  schedules:
+    web: 3600
+    wechat: 604800  # 每 7 天执行一次，单位秒
+  max_backoff_seconds: 3600
+  heartbeat_seconds: 3
+  stale_seconds: 60
+  log_size_mib: 5
+  log_backups: 5
+  disk_limit_gib: 40
+  disk_reserve_gib: 20
+
+# 采集来源。每行一个入口，清空某个渠道填 []，修改后重启服务。名称和所属机构相同时只写一个。
+sources:
+  web:
+    - {name: 华中师范大学, url: 'https://www.ccnu.edu.cn/'}
+    - {name: 学校办公室, url: 'https://xxb.ccnu.edu.cn/', owner: 学校办公室 (保密委员会办公室)}
+    - {name: 保密委员会办公室, url: 'https://xxb.ccnu.edu.cn/bmgz.htm', owner: 学校办公室 (保密委员会办公室)}
+    - {name: 纪委办公室、监察处、党委巡察工作办公室, url: 'https://jwjcc.ccnu.edu.cn/'}
+    - {name: 党委组织部（党校）, url: 'https://zzb.ccnu.edu.cn/', owner: 党委组织部（党校）、机关党委}
+    - {name: 机关党委, url: 'https://jgdw.ccnu.edu.cn/', owner: 党委组织部（党校）、机关党委}
+    - {name: 党委宣传部, url: 'https://xcb.ccnu.edu.cn/index.htm'}
+    - {name: 党委统战部, url: 'https://tzb.ccnu.edu.cn/'}
+    - {name: 党委教师工作部, url: 'https://jsgzb.ccnu.edu.cn/'}
+    - {name: 党委学生工作部 (研究生工作部、人民武装部), url: 'https://xgb.ccnu.edu.cn/'}
+    - {name: 离退休工作处（科教仪器厂离退休职工管理办公室）, url: 'https://lgc.ccnu.edu.cn/'}
+    - {name: 校工会, url: 'https://gh.ccnu.edu.cn/'}
+    - {name: 校团委, url: 'https://youth.ccnu.edu.cn/'}
+    - {name: 发展规划处 (学术委员会办公室), url: 'https://dpd.ccnu.edu.cn/'}
+    - {name: 人事处、人才工作办公室, url: 'https://hr.ccnu.edu.cn/'}
+    - {name: 财务处, url: 'https://cwc.ccnu.edu.cn/'}
+    - {name: 审计处, url: 'https://sjc.ccnu.edu.cn/'}
+    - {name: 本科生院, url: 'https://jwc.ccnu.edu.cn/'}
+    - {name: 研究生院 (专业学位管理中心), url: 'https://gs.ccnu.edu.cn/'}
+    - {name: 就业工作处, url: 'https://zjc.ccnu.edu.cn/'}
+    - {name: 科技处 (先进技术研究院), url: 'https://kjc.ccnu.edu.cn/', owner: 科技处 (先进技术研究院) 、国家大学科技园管理委员会办公室(科技合作与成果转化中心)}
+    - {name: 社科处, url: 'https://skc.ccnu.edu.cn/'}
+    - {name: 国内合作与培训管理处, url: 'https://hzc.ccnu.edu.cn/index.htm'}
+    - {name: 国有资产管理处, url: 'https://gzc.ccnu.edu.cn/', owner: 国有资产管理处 (招标管理办公室)}
+    - {name: 招标管理办公室, url: 'https://zb.ccnu.edu.cn/', owner: 国有资产管理处 (招标管理办公室)}
+    - {name: 国际合作部、港澳台事务办公室, url: 'https://dge.ccnu.edu.cn/'}
+    - {name: 实验室与设备管理处, url: 'https://lab.ccnu.edu.cn/'}
+    - {name: 后勤保障部, url: 'https://houqin.ccnu.edu.cn/'}
+    - {name: 基建处, url: 'https://occ.ccnu.edu.cn/'}
+    - {name: 保卫处, url: 'https://bwc.ccnu.edu.cn/'}
+    - {name: 信息化办公室（校务服务中心）, url: 'https://nisc.ccnu.edu.cn/'}
+    - {name: 盘龙城校区建设指挥部, url: 'https://plc.ccnu.edu.cn/index.htm'}
+    - {name: 校友工作办公室, url: 'https://hzb.ccnu.edu.cn/'}
+    - {name: 档案馆（校史馆）, url: 'https://archives.ccnu.edu.cn/'}
+    - {name: 校医院, url: 'https://hosp.ccnu.edu.cn/'}
+    - {name: 教师教育学院, url: 'https://jsjyxy.ccnu.edu.cn/'}
+    - {name: 学报编辑部, url: 'https://xuebao.ccnu.edu.cn/'}
+    - {name: 培训中心（职业与继续教育学院）, url: 'https://pxzx.ccnu.edu.cn/'}
+    - {name: 前沿交叉研究院, url: 'https://frontier.ccnu.edu.cn/'}
+    - {name: 资产经营管理有限公司, url: 'https://zcgs.ccnu.edu.cn/'}
+    - {name: 出版社, url: 'https://press.ccnu.edu.cn/'}
+    - {name: 附属小学, url: 'https://fuxiao.ccnu.edu.cn/'}
+    - {name: 人工智能教育学部, url: 'https://foaie.ccnu.edu.cn/'}
+    - {name: 教育学院, url: 'https://edu.ccnu.edu.cn/'}
+    - {name: 心理学院, url: 'https://psych.ccnu.edu.cn/'}
+    - {name: 文学院, url: 'https://chinese.ccnu.edu.cn/'}
+    - {name: 新闻传播学院, url: 'https://jc.ccnu.edu.cn/'}
+    - {name: 历史文化学院, url: 'https://history.ccnu.edu.cn/'}
+    - {name: 马克思主义学院, url: 'https://marx.ccnu.edu.cn/'}
+    - {name: 经济与工商管理学院, url: 'https://econ.ccnu.edu.cn/'}
+    - {name: 公共管理学院, url: 'https://spa.ccnu.edu.cn/'}
+    - {name: 法学院, url: 'https://law.ccnu.edu.cn/'}
+    - {name: 社会学院, url: 'https://shxy.ccnu.edu.cn/'}
+    - {name: 外国语学院, url: 'https://sfl.ccnu.edu.cn/'}
+    - {name: 信息管理学院, url: 'https://sim.ccnu.edu.cn/'}
+    - {name: 体育学院, url: 'https://ty.ccnu.edu.cn/'}
+    - {name: 音乐学院, url: 'https://music.ccnu.edu.cn/'}
+    - {name: 美术学院, url: 'https://art.ccnu.edu.cn/'}
+    - {name: 数学与统计学学院, url: 'https://maths.ccnu.edu.cn/'}
+    - {name: 物理科学与技术学院, url: 'https://phy.ccnu.edu.cn/'}
+    - {name: 化学学院, url: 'https://chem.ccnu.edu.cn/'}
+    - {name: 生命科学学院, url: 'https://bio.ccnu.edu.cn/'}
+    - {name: 计算机学院, url: 'https://cs.ccnu.edu.cn/'}
+    - {name: 城市与环境科学学院, url: 'https://ccnucity.ccnu.edu.cn/'}
+    - {name: 政治与国际关系学院, url: 'https://politics.ccnu.edu.cn/'}
+    - {name: 政治学与国家治理研究院, url: 'https://ipng.ccnu.edu.cn/'}
+    - {name: 中国农村研究院, url: 'https://icrs.ccnu.edu.cn/'}
+    - {name: 语言与语言教育研究中心, url: 'https://ling.ccnu.edu.cn/'}
+    - {name: 中国近代史研究所, url: 'https://zgjds.ccnu.edu.cn/'}
+    - {name: 国家文化产业研究中心, url: 'https://nrcci.ccnu.edu.cn/'}
+    - {name: 区域与国别研究院, url: 'https://iacs.ccnu.edu.cn/'}
+    - {name: 未来科学与工程研究院, url: 'https://ifuture.ccnu.edu.cn/'}
+    - {name: 国家数字化学习工程技术研究中心, url: 'https://nercel.ccnu.edu.cn/'}
+    - {name: 教育大数据应用技术国家工程研究中心, url: 'https://nerc-ebd.ccnu.edu.cn/'}
+    - {name: 农药与化学生物学教育部重点实验室, url: 'https://klpcb.ccnu.edu.cn/'}
+    - {name: 夸克与轻子物理教育部重点实验室, url: 'https://qlpl.ccnu.edu.cn/'}
+    - {name: 青少年网络心理与行为教育部重点实验室, url: 'https://cpsy.ccnu.edu.cn/'}
+    - {name: 国家语言资源监测与研究网络媒体中心, url: 'https://nlp.ccnu.edu.cn/'}
+    - {name: 教育部教育信息化战略研究基地（华中）, url: 'https://eisr.ccnu.edu.cn/'}
+    - {name: 非线性分析及其应用教育部重点实验室, url: 'https://naa.ccnu.edu.cn/'}
+    - {name: 数字教育湖北省重点实验室, url: 'https://hrcei.ccnu.edu.cn/'}
+    - {name: 地理过程分析与模拟湖北省重点实验室, url: 'https://ccnucity.ccnu.edu.cn/szdsys/szdsysjj.htm', owner: 城市与环境科学学院}
+    - {name: 人工智能与教育新形态实验室, url: 'https://aielab.ccnu.edu.cn/'}
+    - {name: 中国旅游研究院武汉分院, url: 'https://cta-wh.ccnu.edu.cn/'}
+    - {name: 全国民政政策理论研究基地, url: 'https://chinaminzheng.ccnu.edu.cn/'}
+    - {name: 工业文化研究中心, url: 'https://gongyewenhua.ccnu.edu.cn/'}
+    - {name: 湖北省学校德育研究中心, url: 'https://ime.ccnu.edu.cn/'}
+    - {name: 湖北教育信息化发展研究中心, url: 'https://nercel.ccnu.edu.cn/info/1261/7811.htm', owner: 国家数字化学习工程技术研究中心}
+    - {name: 国家教育治理研究院, url: 'https://jyzc.ccnu.edu.cn/'}
+    - {name: 本科招生网, url: 'https://zs.ccnu.edu.cn/', owner: 本科生院}
+    - {name: 华大在线, url: 'https://news.ccnu.edu.cn/', owner: 党委宣传部}
+    - {name: 学校英文站, url: 'https://english.ccnu.edu.cn/', owner: 华中师范大学}
+    - {name: 华中师大理论学习网, url: 'https://lilun.ccnu.edu.cn/', owner: 党委宣传部}
+    - {name: 学校信息公开, url: 'https://xxb.ccnu.edu.cn/xxgk/', owner: 学校办公室 (保密委员会办公室)}
+    - {name: 人才招聘, url: 'https://hr.ccnu.edu.cn/rczp.htm', owner: 人事处、人才工作办公室}
+    - {name: 校园地理信息系统, url: 'https://gis.ccnu.edu.cn/m/', owner: 华中师范大学}
+    - {name: 校友会, url: 'https://xyh.ccnu.edu.cn/', owner: 校友工作办公室}
+    - {name: 教育发展基金会, url: 'https://jjh.ccnu.edu.cn/', owner: 校友工作办公室}
+    - {name: 学校理事会, url: 'https://lsh.ccnu.edu.cn/', owner: 校友工作办公室}
+    - {name: 就业数智一体化服务平台, url: 'https://career.ccnu.edu.cn/', owner: 就业工作处}
+    - {name: 研究生招生工作, url: 'https://gs.ccnu.edu.cn/zsgz/ssyjs.htm', owner: 研究生院 (专业学位管理中心)}
+    - {name: 出国留学服务中心, url: 'https://liuxue.ccnu.edu.cn/', owner: 国际合作部}
+    - {name: 教师个人主页平台, url: 'https://faculty.ccnu.edu.cn/', owner: 信息化办公室（校务服务中心）}
+    - {name: 学生资助, url: 'https://zizhu.ccnu.edu.cn/', owner: 党委学生工作部}
+    - {name: 心理健康教育中心, url: 'https://xlzx.ccnu.edu.cn/index.htm', owner: 党委学生工作部}
+    - {name: 培训研修, url: 'https://szdwyj.ccnu.edu.cn/home.htm', owner: 党委学生工作部}
+    - {name: 教师教学发展中心, url: 'https://ctld.ccnu.edu.cn/', owner: 教师教育学院}
+    - {name: 湖北省普通话培训测试中心, url: 'https://hbpthw.ccnu.edu.cn/', owner: 教师教育学院}
+    - {name: 教师培训, url: 'https://zjy.ccnu.edu.cn/jspx/index.htm', owner: 培训中心（职业与继续教育学院）}
+    - {name: 中南干训中心, url: 'https://tcea.ccnu.edu.cn/index.htm', owner: 培训中心（职业与继续教育学院）}
+    - {name: 湖北党政干部培训, url: 'https://tcpa.ccnu.edu.cn/index.htm', owner: 培训中心（职业与继续教育学院）}
+    - {name: 全国党员培训基地, url: 'https://zjy.ccnu.edu.cn/qgdyjypxsfjd/index.htm', owner: 培训中心（职业与继续教育学院）}
+    - {name: 教育部中南高师师资培训中心, url: 'https://zjy.ccnu.edu.cn/zngsszpxzx/index.htm', owner: 培训中心（职业与继续教育学院）}
+    - {name: 伍伦贡联合研究院, url: 'https://uowji.ccnu.edu.cn/', owner: 人工智能教育学部}
+    - {name: 国家级文科综合教学实验示范中心, url: 'https://etca.ccnu.edu.cn/', owner: 人工智能教育学部}
+    - {name: 湖北教育数字化研究院, url: 'https://hbiedr.ccnu.edu.cn/', owner: 人工智能教育学部}
+    - {name: 心理学国家级实验教学示范中心, url: 'https://psylab.ccnu.edu.cn/', owner: 心理学院}
+    - {name: 道家道教研究中心, url: 'https://daoism.ccnu.edu.cn/', owner: 历史文化学院}
+    - {name: 历史文献学研究所, url: 'https://wxs.ccnu.edu.cn/index/sy.htm', owner: 历史文化学院}
+    - {name: 经济管理实验教学示范中心, url: 'https://emlab.ccnu.edu.cn/', owner: 经济与工商管理学院}
+    - {name: 湖北省电子商务研究中心, url: 'https://hbec.ccnu.edu.cn/', owner: 信息管理学院}
+    - {name: 数字治理与智能决策研究中心, url: 'https://dgid.ccnu.edu.cn/', owner: 信息管理学院}
+    - {name: 湖北省电子商务实验教学示范中心, url: 'https://ec-vlab.ccnu.edu.cn/', owner: 信息管理学院}
+    - {name: 中国图书馆创新发展研究中心, url: 'https://clcd.ccnu.edu.cn/', owner: 信息管理学院}
+    - {name: 湖北省产业安全与贸易救济研究中心, url: 'https://istr.ccnu.edu.cn/', owner: 信息管理学院}
+    - {name: 物理科学与技术学院英文站, url: 'https://physics.ccnu.edu.cn/English.htm', owner: 物理科学与技术学院}
+    - {name: 粒子物理研究所, url: 'https://iopp.ccnu.edu.cn/', owner: 物理科学与技术学院}
+    - {name: 华中核理论中心, url: 'https://c3nt.ccnu.edu.cn/', owner: 物理科学与技术学院}
+    - {name: 夸克物质及探测技术国际合作联合实验室, url: 'https://qm.ccnu.edu.cn/', owner: 物理科学与技术学院}
+    - {name: 校虚拟仿真实验室, url: 'https://vlab.ccnu.edu.cn/', owner: 物理科学与技术学院}
+    - {name: 华中师范大学超算中心, url: 'https://nsc3.ccnu.edu.cn/', owner: 物理科学与技术学院}
+    - {name: 可持续发展研究中心, url: 'https://risd.ccnu.edu.cn/', owner: 城市与环境科学学院}
+    - {name: 基础教育集团, url: 'https://edugroup.ccnu.edu.cn/xwzx/jtxw.htm', owner: 国内合作与培训管理处}
+    - {name: 法学院英文站, url: 'https://fxy.ccnu.edu.cn/', owner: 法学院}
+    - {name: 国家数字化学习工程技术研究中心英文站, url: 'https://elearning.ccnu.edu.cn/', owner: 国家数字化学习工程技术研究中心}
+    - {name: 教育大数据应用技术国家工程研究中心英文站, url: 'https://ebd.ccnu.edu.cn/', owner: 教育大数据应用技术国家工程研究中心}
+  # 公众号按 original_id 直接拉取。已知的 biz_id 用于交叉核验微信原文的 __biz。
+  wechat: []
+    # - {name: 示例公众号, original_id: gh_example, owner: 示例学院}
+
+# 采集与加工。as_of 留空使用本次任务日期。max_chunk_chars 是生成和验收都遵守的硬上限。
+pipeline:
+  web_work_dir: outputs/web  # 仅保存临时下载与报告，采集数据在 MySQL
+  wechat_tabs: [articles]  # 可选 videos、images。各栏目分别请求列表，只入库可读正文
+  wechat_pages_per_account: 1  # 每次每账号每栏目页数上限，未结束时持久化进度并续采
+  wechat_recheck_hours: 72  # 近期文章复查正文的周期，列表字段变化立即复查
+  wechat_daily_cents: 500  # 按 UTC 日累计，单位为美分，含尚未确认结算的预占
+  wechat_monthly_cents: 10000
+  auto_publish: true  # 采集后只加工有变化的文章及关联附件
+  export_root: outputs/exports  # 仅用于手工离线导出与断点续跑
+  reports_mirror_dir: reports
+  as_of: ''
+  seed: 20261126
+  run_crawl: false  # 仅用于 admin pipeline run，续跑时跳过已完成的采集阶段
+  crawl_attachments_only: true
+  wait_for_crawl: false
+  crawl_poll_seconds: 20
+  crawl_wait_timeout_seconds: 3600
+  # 百炼共用同一服务地址和上方的 DASHSCOPE_API_KEY，按任务选择语义模型或文字识别模型。
+  dashscope_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+  enable_attachment_rescue: true
+  ocr_model: qwen-vl-ocr
+  ocr_file_workers: 4
+  ocr_page_workers: 4
+  ocr_max_pdf_pages: 120
+  # auto 按待加工数量选择实时或批处理，也可指定 dashscope（实时）、bailian-batch（批量）或 skip（跳过）。
+  m2_backend: auto
+  m2_model: qwen-flash
+  m2_pool: all
+  m2_max_body_chars: 1800
+  m2_max_tokens: 640
+  m2_batch_threshold: 2500
+  m2_batch_max_lines: 30000
+  m2_batch_poll_seconds: 30
+  m2_batch_timeout_seconds: 86400
+  m2_realtime_workers: 12
+  m2_auto_retry_limit: 200
+  m2_auto_retry_workers: 4
+  eval_target_cases: 60
+  min_m2_coverage_pct: 95.0
+  max_chunk_chars: 1200
+  crawl_workers: 12
+  crawl_batch_size: 2000
+  crawl_interval_seconds: 0.32
+  attachment_workers: 4
+  attachment_batch_size: 180
+
+# 知识分池与切块。年份从基准年份的元旦倒推，独立设置正常切块长度。
+knowledge:
+  tier1_years: 3
+  tier2_years: 2
+  ephemeral_years: 1
+  active_series_since: '2020-01-01'
+  series_min_title_chars: 8
+  series_max_size: 25
+  chunk_target_chars: 550
+  chunk_max_chars: 750
+  chunk_overlap_chars: 80
+  tier_by_group:
+    university_root: 1
+    functional_office: 1
+    faculty_portal: 2
+    college: 2
+    research_center: 2
+    affiliated_or_media: 3
+  # 每个域名只归入一个组，组名对应上方的机构等级。
+  host_groups:
+    university_root:  # 学校主站
+      - english.ccnu.edu.cn
+      - www.ccnu.edu.cn
+
+    faculty_portal:  # 教师主页
+      - faculty.ccnu.edu.cn
+
+    college:  # 学院
+      - fxy.ccnu.edu.cn
+      - physics.ccnu.edu.cn
+      - uowji.ccnu.edu.cn
+      - art.ccnu.edu.cn
+      - bio.ccnu.edu.cn
+      - ccnucity.ccnu.edu.cn
+      - chem.ccnu.edu.cn
+      - chinese.ccnu.edu.cn
+      - cice.ccnu.edu.cn
+      - cs.ccnu.edu.cn
+      - econ.ccnu.edu.cn
+      - edu.ccnu.edu.cn
+      - foaie.ccnu.edu.cn
+      - history.ccnu.edu.cn
+      - iacs.ccnu.edu.cn
+      - icrs.ccnu.edu.cn
+      - ifuture.ccnu.edu.cn
+      - ipng.ccnu.edu.cn
+      - jc.ccnu.edu.cn
+      - law.ccnu.edu.cn
+      - ling.ccnu.edu.cn
+      - marx.ccnu.edu.cn
+      - maths.ccnu.edu.cn
+      - music.ccnu.edu.cn
+      - nrcci.ccnu.edu.cn
+      - phy.ccnu.edu.cn
+      - politics.ccnu.edu.cn
+      - psych.ccnu.edu.cn
+      - sfl.ccnu.edu.cn
+      - shxy.ccnu.edu.cn
+      - sim.ccnu.edu.cn
+      - spa.ccnu.edu.cn
+      - ty.ccnu.edu.cn
+      - zgjds.ccnu.edu.cn
+
+    affiliated_or_media:  # 附属单位与媒体
+      - edugroup.ccnu.edu.cn
+      - fuxiao.ccnu.edu.cn
+      - lilun.ccnu.edu.cn
+      - news.ccnu.edu.cn
+      - press.ccnu.edu.cn
+      - szdwyj.ccnu.edu.cn
+      - tcea.ccnu.edu.cn
+      - tcpa.ccnu.edu.cn
+      - xuebao.ccnu.edu.cn
+
+    functional_office:  # 职能部门
+      - archives.ccnu.edu.cn
+      - bwc.ccnu.edu.cn
+      - career.ccnu.edu.cn
+      - ctld.ccnu.edu.cn
+      - cwc.ccnu.edu.cn
+      - dge.ccnu.edu.cn
+      - dpd.ccnu.edu.cn
+      - gh.ccnu.edu.cn
+      - gs.ccnu.edu.cn
+      - gzc.ccnu.edu.cn
+      - hbpthw.ccnu.edu.cn
+      - hosp.ccnu.edu.cn
+      - houqin.ccnu.edu.cn
+      - hr.ccnu.edu.cn
+      - hzb.ccnu.edu.cn
+      - hzc.ccnu.edu.cn
+      - jgdw.ccnu.edu.cn
+      - jjh.ccnu.edu.cn
+      - jsgzb.ccnu.edu.cn
+      - jsjyxy.ccnu.edu.cn
+      - jwc.ccnu.edu.cn
+      - jwjcc.ccnu.edu.cn
+      - kjc.ccnu.edu.cn
+      - lab.ccnu.edu.cn
+      - lgc.ccnu.edu.cn
+      - liuxue.ccnu.edu.cn
+      - lsh.ccnu.edu.cn
+      - nisc.ccnu.edu.cn
+      - nsc3.ccnu.edu.cn
+      - occ.ccnu.edu.cn
+      - plc.ccnu.edu.cn
+      - pxzx.ccnu.edu.cn
+      - sjc.ccnu.edu.cn
+      - skc.ccnu.edu.cn
+      - tzb.ccnu.edu.cn
+      - xcb.ccnu.edu.cn
+      - xgb.ccnu.edu.cn
+      - xlzx.ccnu.edu.cn
+      - xxb.ccnu.edu.cn
+      - youth.ccnu.edu.cn
+      - zb.ccnu.edu.cn
+      - zcgs.ccnu.edu.cn
+      - zizhu.ccnu.edu.cn
+      - zjc.ccnu.edu.cn
+      - zjy.ccnu.edu.cn
+      - zs.ccnu.edu.cn
+      - zzb.ccnu.edu.cn
+      - frontier.ccnu.edu.cn
+      - hzsdyey.xxbb.cn
+      - lib.ccnu.edu.cn
+      - www.ccnustp.com
+      - www.hzsdyfz.com.cn
+
+  host_responsibilities:
+    www.ccnu.edu.cn: 学校官方主站，发布校级重要通知、学校概况与重大公告
+    jwc.ccnu.edu.cn: 本科生院，主管本科教学、学籍、选课、考试、转专业、毕业学位
+    gs.ccnu.edu.cn: 研究生院，主管硕博招生、培养、学位授予与学籍管理
+    xgb.ccnu.edu.cn: 党委学生工作部（研工部），主管学生思想教育、学生管理细则、评优与宿管统筹
+    zizhu.ccnu.edu.cn: 学生资助中心，主管奖学金、助学金、国家助学贷款、勤工助学与学费减免
+    zs.ccnu.edu.cn: 本科招生网，发布本科招生简章、历年录取分数线与招生政策
+    cwc.ccnu.edu.cn: 财务处，主管学费缴纳、财务报销、收费目录与预算财务制度
+    hr.ccnu.edu.cn: 人事处/人才办，主管教职工招聘、职称评定、博士后与人事政策
+    houqin.ccnu.edu.cn: 后勤保障部，主管食堂、宿舍物业、水电报修、校车与校园生活服务
+    hosp.ccnu.edu.cn: 校医院，主管校园医疗、医保报销、体检与传染病防控
+    bwc.ccnu.edu.cn: 保卫处，主管校园安保、户籍档案、门禁通行与校园交通安全
+    nisc.ccnu.edu.cn: 信息化办公室，主管校园网、统一身份认证、校园卡（一卡通）与信息系统
+    archives.ccnu.edu.cn: 档案馆（校史馆），主管毕业生档案转递、成绩单/学籍证明查档服务
+    zjc.ccnu.edu.cn: 就业工作处，主管毕业生就业手续、公费师范生履约、双选会与职业指导
+    dge.ccnu.edu.cn: 国际合作部/港澳台办，主管出国境交流、交换生项目、因公出国与港澳台事务
+    liuxue.ccnu.edu.cn: 出国留学服务中心，主管公派留学、联合培养与留学咨询服务
+    xlzx.ccnu.edu.cn: 心理健康教育中心，主管心理咨询预约、心理危机干预与科普活动
+    lab.ccnu.edu.cn: 实验室与设备管理处，主管实验室安全、危化品管理与大型仪器设备共享
+    kjc.ccnu.edu.cn: 科技处，主管自然科学科研项目申报、成果转化与科研管理
+    skc.ccnu.edu.cn: 社科处，主管人文社科基金申报、学术成果与社科基地管理
+    xxb.ccnu.edu.cn: 学校办公室，主管信息公开、学校公文、用印与重要校务
+    zb.ccnu.edu.cn: 招标管理办公室，主管政府采购、招标流程与供应商手册
+    gzc.ccnu.edu.cn: 国有资产管理处，主管公房管理、资产处置与固定资产制度
+    youth.ccnu.edu.cn: 校团委，主管共青团工作、社团活动、社会实践、志愿服务与创新创业竞赛
+    jsjyxy.ccnu.edu.cn: 教师教育学院，主管师范生技能训练、教育实习与教师资格培养
+    pxzx.ccnu.edu.cn: 培训中心（职业与继续教育学院），主管继续教育、非学历培训与自学考试
+    faculty.ccnu.edu.cn: 教师个人主页平台，提供全校教师简介、研究方向与学术成果
+    news.ccnu.edu.cn: 华大在线新闻网，发布校园新闻报道与媒体资讯

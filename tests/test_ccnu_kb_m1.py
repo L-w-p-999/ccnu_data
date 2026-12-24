@@ -1,50 +1,38 @@
 """验证华师知识库 M1 数据层：深度清洗、坏标题/错日期恢复、分页合并、四池分流、附件抢救、上下文切块与回放一致性。"""
 
+from mysql_case import mysql
+from ccnu_app.storage.web import WebDB
 import gzip
 import json
-import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import ccnu_build_kb_m1 as m1_cli
-import ccnu_quality_filter as q_cli
-from ccnu_kb import chunker, classifier, cleaner
-from ccnu_topics import snapshot as snapshots
+from ccnu_app.commands.build import build_m1
+from ccnu_app.config import Settings, TEMPLATE
+import ccnu_app.selection.filter as q_cli
+from ccnu_app.processing import chunker, cleaner
+from ccnu_app.topics import snapshot as snapshots
 
 
 def _doc(url, title, body, *, source="党委学生工作部", published="2026-11-20"):
     return {"url": url, "title": title, "body": body, "source": source, "published": published}
 
 
-def _create_mini_sqlite(path: Path) -> None:
-    con = sqlite3.connect(path)
-    con.executescript("""
-        CREATE TABLE pages (url TEXT PRIMARY KEY, html BLOB);
-        CREATE TABLE attachment_links (parent_url TEXT, url TEXT, name TEXT, status TEXT);
-        CREATE TABLE current_attachments (
-            attachment_id TEXT, version INTEGER, parent_url TEXT, url TEXT,
-            sha256 TEXT, kind TEXT, acquired_at TEXT, acquisition TEXT,
-            visibility TEXT, parse_status TEXT, parse_detail TEXT, title TEXT, body TEXT
-        );
-        CREATE TABLE pdf_documents (
-            url TEXT, parent_url TEXT, title TEXT, published TEXT,
-            body TEXT, source TEXT, sha256 TEXT, original BLOB
-        );
-        CREATE TABLE host_pauses (host TEXT, url TEXT, status TEXT, retry_after TEXT);
-    """)
+def _create_mini_mysql(path) -> None:
+    con = WebDB(path)
     con.execute(
-        "INSERT INTO pages VALUES (?, ?)",
+        "INSERT INTO pages VALUES (%s, 1, 'test', %s)",
         (
             "https://jjh.ccnu.edu.cn/article/21/preview",
             "<html><title>华中师范大学教育发展基金会</title><body><h1>华中师范大学教育发展基金会章程</h1><span>发布时间：2022-06-14</span></body></html>".encode("utf-8"),
         ),
     )
     con.execute(
-        "INSERT INTO pages VALUES (?, ?)",
+        "INSERT INTO pages VALUES (%s, 1, 'test', %s)",
         (
             "https://kjc.ccnu.edu.cn/info/1008/1644.htm",
             "<html><body><h2>省科技厅关于组织申报2021年度省重点研发计划项目的通知</h2><div>发布日期：2021-05-06</div></body></html>".encode("utf-8"),
@@ -52,7 +40,7 @@ def _create_mini_sqlite(path: Path) -> None:
     )
     # 附件承载壳父页对应的可读附件（即使父网页被初筛过滤，附件必须抢救入库！）
     con.execute(
-        "INSERT INTO attachment_links VALUES (?, ?, ?, ?)",
+        "INSERT INTO attachment_links VALUES (%s, %s, %s, %s)",
         (
             "https://cwc.ccnu.edu.cn/info/1049/6023.htm",
             "https://cwc.ccnu.edu.cn/files/fee2026.pdf",
@@ -61,7 +49,7 @@ def _create_mini_sqlite(path: Path) -> None:
         ),
     )
     con.execute(
-        "INSERT INTO current_attachments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO web_attachments(attachment_id,version,parent_url,url,sha256,kind,acquired_at,acquisition,visibility,parse_status,parse_detail,title,body) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             "ATT-FEE2026", 1,
             "https://cwc.ccnu.edu.cn/info/1049/6023.htm",
@@ -73,7 +61,7 @@ def _create_mini_sqlite(path: Path) -> None:
     )
     # 正常通知的关联 Excel 附件（验证双向指针）
     con.execute(
-        "INSERT INTO attachment_links VALUES (?, ?, ?, ?)",
+        "INSERT INTO attachment_links VALUES (%s, %s, %s, %s)",
         (
             "https://zizhu.ccnu.edu.cn/info/1071/7196.htm",
             "https://zizhu.ccnu.edu.cn/files/list.xlsx",
@@ -82,7 +70,7 @@ def _create_mini_sqlite(path: Path) -> None:
         ),
     )
     con.execute(
-        "INSERT INTO current_attachments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO web_attachments(attachment_id,version,parent_url,url,sha256,kind,acquired_at,acquisition,visibility,parse_status,parse_detail,title,body) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             "ATT-ZIZHU1", 1,
             "https://zizhu.ccnu.edu.cn/info/1071/7196.htm",
@@ -93,10 +81,9 @@ def _create_mini_sqlite(path: Path) -> None:
         ),
     )
     con.execute(
-        "INSERT INTO host_pauses VALUES (?, ?, ?, ?)",
+        "INSERT INTO host_pauses VALUES (%s, %s, %s, %s)",
         ("jwc.ccnu.edu.cn", "https://jwc.ccnu.edu.cn/download.jsp", "验证码", ""),
     )
-    con.commit()
     con.close()
 
 
@@ -123,14 +110,13 @@ class M1DataLayerTests(unittest.TestCase):
             "华中师范大学教育发展基金会",
             "第一章 总则\n第一条 本单位名称...",
             "教育发展基金会",
-            "https://jjh.ccnu.edu.cn/article/21/preview",
             {"html_heading": "华中师范大学教育发展基金会章程"},
         )
         self.assertEqual("华中师范大学教育发展基金会章程", t1)
         self.assertEqual("html_heading", s1)
         self.assertFalse(n1)
 
-        t2, s2, _ = cleaner.repair_title("医院招聘公示-", "正文内容", "校医院", "https://hosp.ccnu.edu.cn/info/1/2.htm")
+        t2, s2, _ = cleaner.repair_title("医院招聘公示-", "正文内容", "校医院")
         self.assertEqual("医院招聘公示", t2)
         self.assertEqual("stripped_trailing_dash", s2)
 
@@ -237,14 +223,18 @@ class M1DataLayerTests(unittest.TestCase):
                 "schema_version": 1, "document_count": len(rows), "documents_sha256": snapshots.sha256_file(gz),
             })
 
-            db_path = root / "mini.sqlite3"
-            _create_mini_sqlite(db_path)
+            engine = mysql(self)
+            _create_mini_mysql(engine)
 
             q_dir = root / "quality"
-            q_cli.run(snap_dir, q_dir, db_path=db_path, as_of="2026-11-25")
+            q_cli.run(snap_dir, q_dir, database=engine, as_of="2026-11-25")
 
             m1_dir = root / "m1"
-            self.assertEqual(0, m1_cli.main(["--quality-dir", str(q_dir), "--db", str(db_path), "--out", str(m1_dir)]))
+            # 固定模板和基准日，不读取开发机的密钥或依赖测试实际执行的年份。
+            settings = Settings.load(TEMPLATE)
+            settings.pipeline.engine = engine
+            settings.pipeline.as_of = "2026-11-26"
+            self.assertEqual(0, build_m1(["--quality-dir", str(q_dir), "--with-source", "--out", str(m1_dir)], settings=settings))
 
             # 验证输出文档集合
             docs_by_url = {}
@@ -297,7 +287,7 @@ class M1DataLayerTests(unittest.TestCase):
             self.assertEqual("jwc.ccnu.edu.cn", gaps["paused_hosts"][0]["host"])
 
             m1_replay = root / "m1-replay"
-            self.assertEqual(0, m1_cli.main(["--replay", str(m1_dir), "--out", str(m1_replay)]))
+            self.assertEqual(0, build_m1(["--replay", str(m1_dir), "--out", str(m1_replay)], settings=settings))
 
 
 if __name__ == "__main__":

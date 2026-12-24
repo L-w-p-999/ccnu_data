@@ -1,7 +1,9 @@
 # Environment secrets & credentials
 .env
 .env.*
-!.env.example
+/configs/config.yaml
+/configs/config.yaml.*
+!/configs/config.yaml.example
 *.pem
 *.key
 

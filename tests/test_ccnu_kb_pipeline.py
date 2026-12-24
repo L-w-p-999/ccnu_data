@@ -2,69 +2,25 @@
 
 from __future__ import annotations
 
+from mysql_case import mysql
+from ccnu_app.storage.web import WebDB
 import json
 import os
-import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ccnu_kb import enrich_m2, eval_m3, pipeline
+from ccnu_app.processing import bailian
+from ccnu_app.evaluation import scoring, verification
+from ccnu_app.services import pipeline
 
 
-def _create_mini_sqlite(db_path: Path) -> None:
-    conn = sqlite3.connect(db_path)
-    conn.executescript(
-        """
-        CREATE TABLE pages (url TEXT PRIMARY KEY, html BLOB);
-        CREATE TABLE documents (
-            url TEXT PRIMARY KEY,
-            title TEXT,
-            body TEXT,
-            source TEXT,
-            published TEXT
-        );
-        CREATE TABLE attachment_links (
-            parent_url TEXT,
-            url TEXT,
-            name TEXT,
-            status TEXT
-        );
-        CREATE TABLE current_attachments (
-            attachment_id TEXT,
-            version INTEGER,
-            parent_url TEXT,
-            url TEXT,
-            sha256 TEXT,
-            kind TEXT,
-            acquired_at TEXT,
-            visibility TEXT,
-            parse_status TEXT,
-            parse_detail TEXT,
-            title TEXT,
-            body TEXT
-        );
-        CREATE TABLE pdf_documents (
-            url TEXT,
-            parent_url TEXT,
-            title TEXT,
-            published TEXT,
-            body TEXT,
-            source TEXT,
-            sha256 TEXT
-        );
-        CREATE TABLE host_pauses (
-            host TEXT PRIMARY KEY,
-            url TEXT,
-            status TEXT,
-            retry_after TEXT
-        );
-        """
-    )
+def _create_mini_mysql(db_path) -> None:
+    conn = WebDB(db_path)
     pages_docs = [
         (
             "https://xgb.ccnu.edu.cn/info/1001/2001.htm",
@@ -110,11 +66,11 @@ def _create_mini_sqlite(db_path: Path) -> None:
         ),
     ]
     for url, title, body, src, pub in pages_docs:
-        conn.execute("INSERT INTO documents VALUES (?, ?, ?, ?, ?)", (url, title, body, src, pub))
-        conn.execute("INSERT INTO pages VALUES (?, ?)", (url, f"<html><title>{title}</title><body>{body}</body></html>".encode("utf-8")))
+        conn.execute("INSERT INTO web_documents(url,title,body,source,published) VALUES (%s, %s, %s, %s, %s)", (url, title, body, src, pub))
+        conn.execute("INSERT INTO pages VALUES (%s, 1, 'test', %s)", (url, f"<html><title>{title}</title><body>{body}</body></html>".encode("utf-8")))
 
     conn.execute(
-        "INSERT INTO attachment_links VALUES (?, ?, ?, ?)",
+        "INSERT INTO attachment_links VALUES (%s, %s, %s, %s)",
         (
             "https://xgb.ccnu.edu.cn/info/1001/2001.htm",
             "https://xgb.ccnu.edu.cn/files/xiuxue_form.docx",
@@ -123,7 +79,7 @@ def _create_mini_sqlite(db_path: Path) -> None:
         ),
     )
     conn.execute(
-        "INSERT INTO current_attachments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO web_attachments(attachment_id,version,parent_url,url,sha256,kind,acquired_at,acquisition,visibility,parse_status,parse_detail,title,body) VALUES (%s, %s, %s, %s, %s, %s, %s, 'local', %s, %s, %s, %s, %s)",
         (
             "ATT-TEST0001",
             1,
@@ -139,8 +95,7 @@ def _create_mini_sqlite(db_path: Path) -> None:
             "办理休学需提交三甲医院诊断证明原件、家长知情同意书以及辅导员签字意见表，并于开学两周内送交行政楼一楼学生事务大厅审核留档。",
         ),
     )
-    conn.execute("INSERT INTO host_pauses VALUES (?, ?, ?, ?)", ("jwc.ccnu.edu.cn", "https://jwc.ccnu.edu.cn/", "验证码", ""))
-    conn.commit()
+    conn.execute("INSERT INTO host_pauses VALUES (%s, %s, %s, %s)", ("jwc.ccnu.edu.cn", "https://jwc.ccnu.edu.cn/", "验证码", ""))
     conn.close()
 
 
@@ -212,35 +167,18 @@ class AutomatedPipelineTests(unittest.TestCase):
     def test_end_to_end_pipeline_resume_cache_m3_verify_and_eval_score(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            db_path = root / "pilot.sqlite3"
-            _create_mini_sqlite(db_path)
-
-            reg_path = root / "registry.json"
-            reg_path.write_text(
-                json.dumps(
-                    {
-                        "items": [
-                            {"host": "xgb.ccnu.edu.cn", "name": "党委学生工作部", "category": "职能部门"},
-                            {"host": "nisc.ccnu.edu.cn", "name": "信息化办公室", "category": "职能部门"},
-                            {"host": "cs.ccnu.edu.cn", "name": "计算机学院", "category": "教学科研单位"},
-                        ]
-                    },
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
+            db_path = mysql(self)
+            _create_mini_mysql(db_path)
 
             fake_client = _FakeCloudClient()
-            orig_resolver = pipeline._resolve_cloud_client
-            pipeline._resolve_cloud_client = lambda cfg, provider: fake_client
-            try:
+            with mock.patch.object(bailian, "BailianChatClient", return_value=fake_client):
                 cfg = pipeline.PipelineConfig(
-                    db_path=db_path,
-                    registry_path=reg_path,
-                    releases_root=root / "releases",
-                    latest_pointer=root / "LATEST.json",
-                    shared_cache_path=root / "cache" / "enrichments.jsonl",
-                    seed_caches=[],
+                    engine=db_path,
+                    web_sources=[{"url": "https://xgb.ccnu.edu.cn/", "name": "党委学生工作部"},
+                                 {"url": "https://nisc.ccnu.edu.cn/", "name": "信息化办公室"},
+                                 {"url": "https://cs.ccnu.edu.cn/", "name": "计算机学院"}],
+                    export_root=root / "exports",
+
                     reports_mirror_dir=root / "reports",
                     as_of="2026-11-26",
                     m2_backend="auto",
@@ -251,25 +189,25 @@ class AutomatedPipelineTests(unittest.TestCase):
                     min_m2_coverage_pct=100.0,
                 )
 
-                # 首次运行：完整跑通 Snapshot -> Quality -> M1 -> M2 -> M3 并原子更新 LATEST.json
-                state1 = pipeline.run_pipeline(cfg, run_id="test-v1")
+                # 首次运行：完整跑通 Snapshot -> Quality -> M1 -> M2 -> M3 并校验本次导出目录
+                state1 = pipeline.run_pipeline(cfg, run_id="first-export")
                 self.assertTrue(state1["stages"]["m3"]["done"])
                 self.assertEqual(7, fake_client.calls)
 
-                latest = json.loads((root / "LATEST.json").read_text(encoding="utf-8"))
-                self.assertEqual("test-v1", latest["run_id"])
-                self.assertEqual(7, latest["documents_count"])
-                self.assertEqual(100.0, latest["m2_coverage_pct"])
-                self.assertTrue(latest["verified_ok"])
-
-                delivery_dir = Path(latest["delivery_dir"])
+                checked = state1["stages"]["m3"]
+                self.assertEqual("first-export", state1["run_id"])
+                self.assertEqual(7, checked["verify_report"]["documents_count"])
+                self.assertEqual(100.0, checked["verify_report"]["m2_coverage_pct"])
+                self.assertTrue(checked["verify_report"]["ok"])
+                delivery_dir = Path(checked["delivery_dir"])
+                self.assertEqual(root / "exports" / "first-export" / "05_delivery", delivery_dir)
                 self.assertTrue((delivery_dir / "DATA_LAYER_HANDOFF.md").exists())
                 self.assertTrue((delivery_dir / "pipeline_audit_report.md").exists())
                 self.assertTrue((delivery_dir / "eval" / "golden_benchmark.jsonl").exists())
-                self.assertTrue((root / "reports" / "ccnu-kb-release-test-v1.md").exists())
+                self.assertTrue((root / "reports" / "ccnu-kb-export-first-export.md").exists())
 
                 # 独立验收校验
-                vrep = eval_m3.verify_delivery(delivery_dir, min_m2_coverage_pct=100.0, strict=True)
+                vrep = verification.verify_delivery(delivery_dir, min_m2_coverage_pct=100.0, strict=True)
                 self.assertTrue(vrep["ok"])
                 self.assertEqual(7, vrep["enriched_docs"])
 
@@ -291,94 +229,36 @@ class AutomatedPipelineTests(unittest.TestCase):
                             )
                             + "\n"
                         )
-                score = eval_m3.evaluate_predictions(bench_path, preds_path, k=5)
+                score = scoring.evaluate_predictions(bench_path, preds_path, k=5)
                 self.assertEqual(1.0, score["recall_at_k"])
                 self.assertEqual(1.0, score["isolation_zero_leak_rate"])
                 self.assertEqual(1.0, score["gap_abstention_rate"])
 
-                # 二次发布（新 run_id）应 100% 命中共享缓存，LLM 零新增调用！
-                state2 = pipeline.run_pipeline(cfg, run_id="test-v2")
+                # 再次导出（新 run_id）应 100% 命中共享缓存，LLM 零新增调用！
+                state2 = pipeline.run_pipeline(cfg, run_id="cached-export")
                 self.assertEqual(7, fake_client.calls)
                 self.assertEqual("cached", state2["stages"]["m2"]["detail"]["effective_backend"])
 
+                # 导出根目录仅包含各自独立的工作目录，不能写入全局选择文件。
+                self.assertEqual({"first-export", "cached-export"}, {p.name for p in cfg.export_root.iterdir()})
                 # 断点续跑已完成目录也应零重复调用
-                state3 = pipeline.run_pipeline(cfg, resume_dir=root / "releases" / "test-v2")
+                state3 = pipeline.run_pipeline(cfg, resume_dir=root / "exports" / "cached-export")
                 self.assertEqual(7, fake_client.calls)
                 self.assertTrue(state3["stages"]["m3"]["done"])
-            finally:
-                pipeline._resolve_cloud_client = orig_resolver
+                # 任务之间的复用仅依靠应用库，不在导出目录或共享目录维护文件副本。
+                self.assertFalse(list(root.rglob("enrichments.jsonl")))
+                self.assertFalse(list(root.rglob("rescued_attachments.jsonl")))
 
-    def test_seed_shared_cache_merges_without_duplicates(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            seed1 = root / "seed1.jsonl"
-            target = root / "shared" / "enrichments.jsonl"
-            rec = {
-                "doc_id": "DOC-1",
-                "content_hash": "hash1",
-                "title_normalized": "测试标题",
-                "summary": "测试简介内容，确保满足基本格式要求。",
-                "doc_type_refined": "notice",
-                "audience": ["全校通用"],
-                "topic_tags": ["测试"],
-                "key_facts": [],
-                "error": "",
-            }
-            seed1.write_text(json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8")
-            st1 = enrich_m2.seed_shared_cache(target, [seed1])
-            self.assertEqual(1, st1["newly_merged"])
-            st2 = enrich_m2.seed_shared_cache(target, [seed1])
-            self.assertEqual(0, st2["newly_merged"])
-            self.assertEqual(1, st2["total_cached_keys"])
-
-    def test_dotenv_loading_and_dashscope_key_precedence(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            env_file = Path(tmp) / ".env"
-            env_file.write_bytes(
-                (
-                    "# 注释行\n"
-                    "export DASHSCOPE_API_KEY=sk-from-dotenv # 行内注释\n"
-                    "QUOTED_DOUBLE=\"val\\twith#hash\"\n"
-                    "QUOTED_SINGLE='single#val'\n"
-                    "EMPTY_VAL=\n"
-                ).encode("utf-8-sig")
-            )
-
-            # 1) 空环境变量不应阻断 .env 加载；非空终端环境变量必须优先于 .env
-            with mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "", "QUOTED_SINGLE": "from-shell"}, clear=True):
-                loaded = pipeline.load_dotenv_if_present(env_file)
-                self.assertIn("DASHSCOPE_API_KEY", loaded)
-                self.assertIn("QUOTED_DOUBLE", loaded)
-                self.assertNotIn("QUOTED_SINGLE", loaded)
-                self.assertNotIn("EMPTY_VAL", loaded)
-                self.assertEqual("sk-from-dotenv", os.environ["DASHSCOPE_API_KEY"])
-                self.assertEqual("val\twith#hash", os.environ["QUOTED_DOUBLE"])
-                self.assertEqual("from-shell", os.environ["QUOTED_SINGLE"])
-
-                # 2) _resolve_dashscope_key 优先使用环境变量/.env，而非 cfg.dashscope_api_key
-                cfg = pipeline.PipelineConfig(dashscope_api_key="sk-from-cfg")
-                key, src = pipeline._resolve_dashscope_key(cfg)
-                self.assertEqual("sk-from-dotenv", key)
-                self.assertEqual("env:DASHSCOPE_API_KEY", src)
-
-                # 3) _resolve_cloud_client(dashscope) 直接从环境变量解析
-                client = pipeline._resolve_cloud_client(cfg, "dashscope")
-                self.assertEqual("sk-from-dotenv", client._api_key)
-
-            # 4) 环境变量为空时允许回退到 cfg.dashscope_api_key；均为空时返回 missing
-            with mock.patch.dict(os.environ, {}, clear=True):
-                key, src = pipeline._resolve_dashscope_key(pipeline.PipelineConfig(dashscope_api_key="sk-cfg-only"))
-                self.assertEqual("sk-cfg-only", key)
-                self.assertEqual("config:dashscope_api_key", src)
-
-                key_miss, src_miss = pipeline._resolve_dashscope_key(pipeline.PipelineConfig())
-                self.assertEqual("", key_miss)
-                self.assertEqual("missing", src_miss)
-
-                # 5) 切换 deepseek 时不会误用默认的 DASHSCOPE_API_KEY 环境变量名
-                with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-ds-test"}, clear=True):
-                    ds_client = pipeline._resolve_cloud_client(pipeline.PipelineConfig(), "deepseek")
-                    self.assertEqual("sk-ds-test", ds_client._api_key)
+    def test_yaml_and_environment_key_precedence(self):
+        # 环境变量为空时保留本地配置，非空时实时和批处理都应使用终端指定的百炼密钥。
+        cfg = pipeline.PipelineConfig(dashscope_api_key="local")
+        with mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": " "}, clear=True):
+            self.assertEqual("local", cfg.dashscope_key())
+            self.assertEqual("yaml:DASHSCOPE_API_KEY", cfg.dashscope_key_source)
+            self.assertEqual("missing", pipeline.PipelineConfig().dashscope_key_source)
+            os.environ["DASHSCOPE_API_KEY"] = "override"
+            self.assertEqual("override", cfg.dashscope_key())
+            self.assertEqual("env:DASHSCOPE_API_KEY", cfg.dashscope_key_source)
 
 
 if __name__ == "__main__":

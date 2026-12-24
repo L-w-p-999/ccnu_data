@@ -13,13 +13,13 @@
 本地命令
 
 ```powershell
-py -3 -B tools\ccnu_web_pilot.py dfs
-py -3 -B tools\ccnu_web_pilot.py dfs --seed https://www.ccnu.edu.cn/ --browser
-py -3 -B tools\ccnu_web_pilot.py search '在校期间不安排学校宿舍'
+uv run --no-sync python -B -m ccnu_app admin web dfs
+uv run --no-sync python -B -m ccnu_app admin web dfs --seed https://www.ccnu.edu.cn/ --browser
+uv run --no-sync python -B -m ccnu_app admin web search '在校期间不安排学校宿舍'
 ```
 
 也可反复使用 `--seed` 指定多个已经列入官网台账的主机。DFS 默认最多三层，每次至多 10 次请求，每主机至多 6 次。持续采用相同种子和模式即可按队列续跑。浏览器模式需要 Node.js、Playwright 和 Edge，页面依赖站外或同站外部脚本时，离线渲染覆盖有限。
 
-在其他开发机上，进入 `tools/ccnu_pilot` 后运行 `npm ci --ignore-scripts` 安装浏览器模式的依赖。PDF 提取依赖 `pypdf`。
+在其他开发机上，进入 `ccnu_app/collectors/website` 后运行 `npm ci --ignore-scripts` 安装浏览器模式的依赖。PDF 提取依赖 `pypdf`。
 
 已获准取得的本地 PDF 可用 `import-pdf 父通知链接 --file 本地文件` 导入。同一父通知内的普通附件按清单文件名匹配。

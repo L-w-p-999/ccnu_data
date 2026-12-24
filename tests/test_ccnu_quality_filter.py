@@ -7,15 +7,55 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import ccnu_quality_filter as cli
-from ccnu_selection import quality
-from ccnu_topics import snapshot as snapshots
+import ccnu_app.selection.filter as cli
+from ccnu_app.cli import main
+from ccnu_app.config import TEMPLATE
+from ccnu_app.selection import intake, quality
+from ccnu_app.topics import snapshot as snapshots
 
 
 def _doc(url, title, body, *, source="测试单位", published="2026-11-20"):
     return {"url": url, "title": title, "body": body, "source": source, "published": published}
+
+
+class IntakeTests(unittest.TestCase):
+    """通用初筛直接检查冻结正文的可引用信息，复核抽样和回放只需要快照与运行清单。"""
+
+    def test_intake_retains_short_standalone_facts_without_a_topic(self):
+        fact = "兹定于2026年11月24日下午召开学院教职工大会，地点是二楼报告厅，请全院教职工参加。"
+        title = "学院教职工大会通知"
+        incomplete = "第六条 学生应当根据相关规定提交对应材料，具体办理材料和格式见附件。"
+        bodies = [fact, "https://example.org/original", f"{title}\n上一篇：校园新闻\n下一篇：没有了", incomplete]
+        rows = [dict(url=f"https://example.org/{index}", title=title, body=body,
+                     source="学院", published="2026-11-24") for index, body in enumerate(bodies)]
+        results = intake.assess(rows)
+        self.assertEqual(["可引用片段候选", "来源页", "回查原页", "单项证据待核"], [row["status"] for row in results])
+        evidence = results[0]["facts"]["带时点的具体安排"]
+        self.assertEqual(fact[evidence["start"]:evidence["end"]], evidence["quote"])
+        self.assertTrue(results[-1]["facts"]["明确条款"]["requires_context"])
+        self.assertEqual([results[0]], intake.priority_sample(results, 3, 20261124))
+
+    def test_screen_command_replays_without_a_question_set(self):
+        # 走真实命令入口并在临时目录生成快照，确保无题库时仍可复现复核样本。
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            row = _doc("https://example.org/1", "学院教职工大会通知",
+                       "兹定于2026年11月24日下午召开学院教职工大会，地点是二楼报告厅，请全院教职工参加。")
+            data = root / "documents.jsonl.gz"
+            with gzip.open(data, "wt", encoding="utf-8") as output:
+                output.write(json.dumps(row, ensure_ascii=False) + "\n")
+            snapshots.write_json(root / "snapshot.json", {
+                "schema_version": 1, "document_count": 1, "documents_sha256": snapshots.sha256_file(data),
+            })
+            cmd = ["--config", str(TEMPLATE), "admin", "screen"]
+            first, replay = root / "first", root / "replay"
+            self.assertEqual(0, main([*cmd, "--snapshot", str(root), "--out", str(first)]))
+            self.assertEqual(0, main([*cmd, "--replay", str(first), "--out", str(replay)]))
+            self.assertEqual(1, json.loads((first / "run.json").read_text("utf-8"))["review_pages"])
+            for name in ("triage.csv", "review.jsonl", "review.md"):
+                self.assertEqual((first / name).read_bytes(), (replay / name).read_bytes())
 
 
 class QualityFilterTests(unittest.TestCase):

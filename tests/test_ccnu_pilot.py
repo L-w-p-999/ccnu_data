@@ -1,17 +1,23 @@
 """用离线页面和 HTTP 响应样本验证限速、停站与采集续跑。"""
 
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from mysql_case import mysql
 
-from ccnu_pilot.access import Access, Response, classify
-from ccnu_pilot.crawl import Source, crawl
-from ccnu_pilot.parse import parse_article
-from ccnu_pilot.pdf_content import extract_pdf
-from ccnu_pilot.storage import Store
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from ccnu_app.collectors.website.access import Access, Response, classify
+from ccnu_app.collectors.website.crawl import Source, crawl
+from ccnu_app.collectors.website.disk_budget import GIB, DiskBudget
+from ccnu_app.collectors.website.parse import parse_article, parse_page
+from ccnu_app.collectors.website.pdf_content import extract_pdf
+from ccnu_app.collectors.website.service import collect_web
+from ccnu_app.collectors.website.storage import Store
 
 HOST = "https://test.ccnu.edu.cn"
 SOURCE = Source("测试栏目", HOST + "/news.htm")
@@ -22,12 +28,68 @@ ARTICLE = '''<html><title>电磁兼容通知-学校</title><h1>电磁兼容通�
 <footer>底部导航</footer></html>'''
 
 
+class PageParserTests(unittest.TestCase):
+    """用本地 HTML 覆盖网页入口解析，不依赖数据库或真实网络。"""
+
+    def test_malformed_attachment_href_does_not_drop_the_page(self):
+        html = ('<title>站点通知</title><a href="//附件1：申报表.xlsx">附件下载</a>'
+                '<img src="//[invalid"><a href="/next.htm">下一页</a>')
+        page = parse_page(html, HOST)
+        self.assertEqual("站点通知", page.title)
+        self.assertEqual([HOST + "/next.htm"], [a.href for a in page.anchors])
+
+    def test_nested_text_and_pagination_metadata_are_preserved(self):
+        html = ('<title>  招生  简章 </title><a href="../next.htm?a=1&amp;b=2" rel="next">'
+                '<span>下</span>一页</a><div>2026-12-01</div>')
+        page = parse_page(html, HOST + "/news/index.htm")
+        self.assertEqual("招生 简章", page.title)
+        self.assertIn("2026-12-01", page.visible_text)
+        link, = page.anchors
+        self.assertEqual((HOST + "/next.htm?a=1&b=2", "下一页", "next"),
+                         (link.href, link.text, link.attributes["rel"]))
+
+    def test_ignore_hidden_links_without_losing_surrounding_text(self):
+        html = ('<a href="a.htm">日<svg><a href="hidden.htm">图标</a></svg>程</a>'
+                '<noscript>脚本提示</noscript><style>样式</style><script>脚本</script>'
+                '<a href="javascript:void(0)">按钮</a><a href="mailto:x@example.org">邮箱</a>')
+        page = parse_page(html, HOST)
+        self.assertEqual(["日程"], [link.text for link in page.anchors])
+        self.assertNotIn("脚本", page.visible_text)
+        self.assertNotIn("图标", page.visible_text)
+
+
 class PilotTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.store = Store(Path(directory.name) / "kb.sqlite3")
+        self.folder = Path(directory.name)
+        self.store = Store(mysql(self))
         self.addCleanup(self.store.close)
+
+    def test_attachment_exports_share_one_read_and_refresh_on_next_publish(self):
+        # 补采前导出覆盖报告，补采后重新读取附件，保证同一批报告与文件的统计一致。
+        store = self.store
+        folder = self.folder
+        parent = HOST + "/notice.htm"
+        store.seed(parent, "测试站")
+        store.capture({"url": parent, "source": "测试站"}, Response(200, "text/html", ARTICLE.encode()),
+                      doc=parse_article(ARTICLE, parent))
+
+        def add_one(*args, **kwargs):
+            self.assertIn("附件登记 1 条", (folder / "初始库覆盖报告.md").read_text("utf-8"))
+            with store.db:
+                store.db.execute("INSERT INTO attachment_links(parent_url,url,name) VALUES(%s,%s,%s)",
+                                 (parent, HOST + "/second.pdf", "补充说明"))
+
+        with (patch.object(DiskBudget, "remaining", return_value=3 * GIB),
+              patch("ccnu_app.collectors.website.service.collect_attachments", side_effect=add_one),
+              patch.object(store, "attachments", wraps=store.attachments) as reads):
+            collect_web(store, [(HOST + "/", "测试站")], folder, None, attachments_only=True)
+            self.assertEqual(2, reads.call_count)
+        self.assertIn("待取得 2 条", (folder / "初始库覆盖报告.md").read_text("utf-8"))
+        self.assertIn("待取得附件原件 2 条", (folder / "试点报告.md").read_text("utf-8"))
+        for name in ("batch_attachment_export.json", "knowledge_base.json"):
+            self.assertEqual(2, len(json.loads((folder / name).read_text("utf-8"))["attachments"]))
 
     def test_article_uses_body_container_and_keeps_attachment_query(self):
         doc = parse_article(ARTICLE, HOST + "/info/11/22.htm")

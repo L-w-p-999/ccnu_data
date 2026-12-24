@@ -1,5 +1,6 @@
 """覆盖历史 HTML 回补、旧版 PDF 双向关联和交付验收。"""
 
+from mysql_case import mysql
 import gzip
 import json
 import sys
@@ -8,12 +9,13 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ccnu_kb import eval_m3, pipeline
-from ccnu_pilot.access import Response
-from ccnu_pilot.parse import parse_article
-from ccnu_pilot.storage import Store
+from ccnu_app.evaluation import verification
+from ccnu_app.services import pipeline
+from ccnu_app.collectors.website.access import Response
+from ccnu_app.collectors.website.parse import parse_article
+from ccnu_app.collectors.website.storage import Store
 
 
 def _archive_article(store, url, title, body, old_status):
@@ -31,21 +33,20 @@ class ParentRelationsTests(unittest.TestCase):
         pdf_url = origin + "/files/notice.pdf"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            db_path = root / "source.db"
-            with closing(Store(db_path)) as store:
+            engine = mysql(self)
+            with closing(Store(engine)) as store:
                 _archive_article(store, short_url, "图书馆开放安排", "图书馆本周五闭馆。", "正文重复或不足")
                 _archive_article(store, parent_url, "研修室使用通知", "", "正文为内嵌 PDF")
                 # 旧版 PDF 表本身携带父 URL，覆盖缺少现代 attachment_links 记录的情况。
                 with store.db:
-                    store.db.execute("INSERT INTO pdf_documents VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
+                    store.db.execute("INSERT INTO pdf_documents VALUES (%s, %s, %s, %s, %s, %s, %s, %s)", (
                         pdf_url, parent_url, "研修室使用通知", "2026-11-26", "开放时间为每日上午八点到晚间九点。",
                         "图书馆", "pdf-hash", b"original",
                     ))
 
             cfg = pipeline.PipelineConfig(
-                db_path=db_path, registry_path=root / "no-registry.json", releases_root=root / "releases",
-                latest_pointer=root / "LATEST.json", shared_cache_path=root / "cache.jsonl", seed_caches=[],
-                rescued_cache_path=root / "no-rescue.jsonl", reports_mirror_dir=None, m2_backend="skip",
+                engine=engine, export_root=root / "exports",
+                reports_mirror_dir=None, m2_backend="skip",
                 as_of="2026-11-26", min_m2_coverage_pct=0,
             )
             result = pipeline.run_pipeline(cfg, run_id="test-parents")
@@ -54,7 +55,7 @@ class ParentRelationsTests(unittest.TestCase):
             self.assertEqual(1, verify["reference_parents"])
             self.assertFalse(any(verify["attachment_relations"].values()))
 
-            delivery = root / "releases" / "test-parents" / "05_delivery"
+            delivery = root / "exports" / "test-parents" / "05_delivery"
             documents = delivery / "documents.jsonl.gz"
             with gzip.open(documents, "rt", encoding="utf-8") as file:
                 docs = {doc["url"]: doc for doc in map(json.loads, file)}
@@ -69,12 +70,14 @@ class ParentRelationsTests(unittest.TestCase):
             self.assertNotIn(parent["doc_id"], chunks)
             self.assertEqual(parent["doc_id"], chunks[attachment["doc_id"]]["parent_doc_id"])
 
-            # 重新计算摘要后仍应因断链失败，避免仅依赖文件校验发现数据错误。
+            # 清单无需关系版本开关。即使重算了文件摘要，验收也必须识别断链。
+            manifest = json.loads((delivery / "kb_catalog/kb_manifest.json").read_text("utf-8"))
+            self.assertNotIn("attachment_relations_version", manifest)
             attachment["parent_doc_id"] = ""
             with gzip.open(documents, "wt", encoding="utf-8") as file:
                 for doc in docs.values():
                     file.write(json.dumps(doc, ensure_ascii=False) + "\n")
-            eval_m3.write_checksums(delivery)
-            broken = eval_m3.verify_delivery(delivery, strict=False)
+            verification.write_checksums(delivery)
+            broken = verification.verify_delivery(delivery, strict=False)
             self.assertFalse(broken["ok"])
             self.assertEqual(1, broken["attachment_relations"]["missing"])

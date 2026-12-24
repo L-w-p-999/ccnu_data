@@ -43,7 +43,7 @@
 2. 按层计算通过率和漏筛，按层总页数加权，连同样本量与不确定性报告。用复核结论对比规则，先量化漏掉的页面类型，再决定如何扩规则或优化解析。维护固定复核集，便于对比新旧版本。 
 3. 只把已确认的空壳、跳转、模板和重复来源用于节省初始标注。对有实质内容的网页按信息完整性核查；优先保留来源，证据缺失的送补证。1,752 篇和 60 篇样本都保持候选身份。
 
-现有可重跑入口和目录位于本方案下文。通用筛选使用 `tools/ccnu_screen_content.py`，核心规则在 `tools/ccnu_selection/intake.py`。沿用冻结快照，输出到新目录。筛选运行产物与附件采集库独立。
+现有可重跑入口和目录位于本方案下文。通用筛选使用 `python -m ccnu_app admin screen`，核心规则在 `ccnu_app/selection/intake.py`。沿用冻结快照，输出到新目录。筛选运行产物与附件采集库独立。
 
 ## 1. 筛选目标和当前基线
 
@@ -65,11 +65,11 @@
 冻结快照试跑扫描 83,207 篇网页。1,752 篇命中首轮窄规则，列作优先复核；5,243 篇命中单项证据；74,801 篇尚未做内容判定。本次只测了规则命中量，全库可引用比例需要分层抽样单独估计。核对确认，正文含登录办法和密码重置入口的校园网指南，在本次规则下仍列为「正文待评估」。首轮按证据类型和来源抽 60 篇。候选仅表示规则发现了可定位证据，仍需按原件核对事实对象、限定条件、现行效力与发布范围。其余正文留作低成本抽查和新规则回放。 [全库分流](../../../data/ccnu_screening/intake-v2-2026-11-24/triage.csv) · [首轮原文证据](../../../data/ccnu_screening/intake-v2-2026-11-24/review.md)
 
 ~~~powershell
-py -3 -X utf8 tools/ccnu_screen_content.py --snapshot data/ccnu_web_topics/snapshot-2026-11-24 --out data/ccnu_screening/intake-new --sample-limit 60
-py -3 -X utf8 tools/ccnu_screen_content.py --replay data/ccnu_screening/intake-new --out data/ccnu_screening/intake-new-replay
+uv run --no-sync python -X utf8 -m ccnu_app admin screen --snapshot data/ccnu_web_topics/snapshot-2026-11-24 --out data/ccnu_screening/intake-new --sample-limit 60
+uv run --no-sync python -X utf8 -m ccnu_app admin screen --replay data/ccnu_screening/intake-new --out data/ccnu_screening/intake-new-replay
 ~~~
 
-具体校园问题可以在全库初筛之后用于证据回归和专题取样。已保存的 11 问仅用于试验这一环节。 [问题配置](../../../configs/ccnu-screening/evidence-questions-v2.json) · [问题级证据试跑](../../../data/ccnu_screening/trial-evidence-v2/selection.md)
+11 个固定问题只用于历史试验，规则随试跑结果归档。当前使用通用网页筛选，无需配置题库。 [历史规则](../../../data/ccnu_screening/trial-evidence-v2/policy.json) · [问题级证据试跑](../../../data/ccnu_screening/trial-evidence-v2/selection.md)
 
 ### 可回放的主题发现
 
@@ -81,12 +81,14 @@ py -3 -X utf8 tools/ccnu_screen_content.py --replay data/ccnu_screening/intake-n
 4. 每次确认主题时记录簇 ID、运行摘要、代表证据、适用范围和版本。簇 ID 只在一次运行的空间内解释，长期主题使用独立 ID。改变簇数或特征参数触发新运行，再按共同 URL 比较归属。
 5. 使用 `replay` 验证冻结快照、源码、依赖、簇数和种子后重算。同输入同版本的归属清单、主题摘要和样本报告须逐字节一致。
 
-聚类程序依赖固定版本的 [Python 包](../../../tools/ccnu_topics/requirements.txt)，使用 [主题发现入口](../../../tools/ccnu_web_topics.py) 运行。三个输出目录应为新目录。
+新任务用 `uv sync --locked --extra topics` 安装 [锁定的依赖](../../../uv.lock)，通过 [主题发现入口](../../../ccnu_app/topics/analysis.py) 运行。三个输出目录应为新目录。
+
+回放历史任务时，按原运行清单的 `runtime` 在独立环境恢复依赖。2026-11-24 的旧清单固定了 `numpy==2.4.3`、`scipy==1.17.1`、`scikit-learn==1.8.0`、`threadpoolctl==3.6.0` 和 `joblib==1.5.3`。当前锁文件中的版本已变更，直接使用会触发回放一致性检查。
 
 ~~~powershell
-py -3 -X utf8 tools/ccnu_web_topics.py snapshot --db data/ccnu_web_pilot/pilot.sqlite3 --out data/ccnu_web_topics/snapshot-a
-py -3 -X utf8 tools/ccnu_web_topics.py cluster --snapshot data/ccnu_web_topics/snapshot-a --clusters 128 --seed 20261124 --out data/ccnu_web_topics/run-a
-py -3 -X utf8 tools/ccnu_web_topics.py replay --run data/ccnu_web_topics/run-a --out data/ccnu_web_topics/replay-a
+uv run --no-sync python -X utf8 -m ccnu_app admin topics snapshot --db data/ccnu_web_pilot/pilot.sqlite3 --out data/ccnu_web_topics/snapshot-a
+uv run --no-sync python -X utf8 -m ccnu_app admin topics cluster --snapshot data/ccnu_web_topics/snapshot-a --clusters 128 --seed 20261124 --out data/ccnu_web_topics/run-a
+uv run --no-sync python -X utf8 -m ccnu_app admin topics replay --run data/ccnu_web_topics/run-a --out data/ccnu_web_topics/replay-a
 ~~~
 
 聚类读取限长的词面特征，无法把所有同义或跨页事项自动归并。纯链接及特征不足的页面保留在归属表里并标明原因。聚类输出供筛选，证据、可见范围和标注预算仍按本文判定规则执行。
@@ -225,27 +227,26 @@ py -3 -X utf8 tools/ccnu_web_topics.py replay --run data/ccnu_web_topics/run-a -
 
 ## 6. 实施任务、命令和验收
 
+> 本节保留原始规划中的文件名和未实现的命令草案，仅作历史记录。现行命令以[应用运行手册](../../应用架构与运行.md)为准。
+
 ### 实施任务
 
 | 任务 | 目标文件 | 完成条件 |
 | --- | --- | --- |
 | 1. 快照和数据契约 | `tools/ccnu_screening/snapshot.py`、`tools/ccnu_screening/contracts.py` | 活跃写入条件下可生成一致副本，输入计数与文件哈希可校验 |
 | 2. 网页证据提取 | `tools/ccnu_screening/features.py` | 可定位标题、表格、正文链接、附件状态，站点模板可独立配置 |
-| 3. 路由、去重与排序 | `tools/ccnu_screening/policy.py`、`tools/ccnu_screening/duplicates.py`、`configs/ccnu-screening/student-services-v1.json` | 状态及理由完整，精确合并有代表，关键字段冲突保留独立记录 |
+| 3. 路由、去重与排序 | `tools/ccnu_screening/policy.py`、`tools/ccnu_screening/duplicates.py` | 状态及理由完整，精确合并有代表，关键字段冲突保留独立记录 |
 | 4. 执行和包交付 | `tools/ccnu_screening/run.py`、`tools/ccnu_screening_cli.py` | 可生成、复核、对比和导出，重复运行无重发，包内证据可回溯 |
 | 5. 验收与校准 | `tests/test_ccnu_screening.py`、`reports/ccnu-screening-evaluation.md` | 通过固定样例与回放验证，报告查准、查漏、权限和成本 |
 
 实施分成五个可单独验收的任务。每个任务先写对应夹具、实现最小功能、运行相关测试。处理逻辑按责任拆文件，代码留清楚的中文注释。
 
-下列为实施后的命令接口。退出码 0 代表成功，2 代表参数、输入校验或回放依赖失败，3 代表运行失败。
+下列命令使用当前的通用初筛入口，生成快照、抽取复核样本并回放。
 
 ~~~powershell
-py -3 -X utf8 tools/ccnu_screening_cli.py snapshot --db data/ccnu_web_pilot/pilot.sqlite3 --out data/ccnu_screening/snapshots/pilot-01
-py -3 -X utf8 tools/ccnu_screening_cli.py run --snapshot data/ccnu_screening/snapshots/pilot-01 --policy configs/ccnu-screening/student-services-v1.json --out data/ccnu_screening/runs/baseline
-py -3 -X utf8 tools/ccnu_screening_cli.py run --replay data/ccnu_screening/runs/baseline/manifest.json --out data/ccnu_screening/runs/replay
-py -3 -X utf8 tools/ccnu_screening_cli.py compare --baseline data/ccnu_screening/runs/baseline --candidate data/ccnu_screening/runs/replay
-py -3 -X utf8 tools/ccnu_screening_cli.py package --run data/ccnu_screening/runs/baseline --out data/ccnu_screening/labeling/pilot-01
-py -3 -X utf8 -m unittest discover -s tests -p "test_ccnu_screening.py"
+python -X utf8 -m ccnu_app admin topics snapshot --db data/ccnu_web_pilot/pilot.sqlite3 --out data/ccnu_screening/snapshots/pilot-01
+python -X utf8 -m ccnu_app admin screen --snapshot data/ccnu_screening/snapshots/pilot-01 --out data/ccnu_screening/runs/baseline
+python -X utf8 -m ccnu_app admin screen --replay data/ccnu_screening/runs/baseline --out data/ccnu_screening/runs/replay
 ~~~
 
 同版本回放预期状态迁移为 0，逐页决策摘要一致。边界样例以状态码、理由码和定位共同验收，任务中的错误输入以退出码和日志验收。
